@@ -15,7 +15,7 @@
     (le mode normal 64 Ko n'existe pas sur cette declinaison), donc
     adressage 24 bits et vecteurs d'exception sur 4 octets.
 
-    On instancie H83002, frere quasi identique, faute de device h83003 dans
+    On instancie H83003, frere quasi identique, faute de device h83003 dans
     MAME. Les registres que le 3002 ne couvre pas sont declares depuis la
     carte du driver : MAME installe la carte interne du CPU par-dessus
     celle du driver, donc il n'y a pas de conflit.
@@ -24,9 +24,9 @@
 
       1. Le 3003 possede un PORT C, absent du 3002. Ses registres se
          placent exactement dans les trous laisses par la carte du 3002 :
-             0xFFFFD4  PBDDR   (h83002)
+             0xFFFFD4  PBDDR   (h83003)
              0xFFFFD5  PCDDR   <-- ajoute ici
-             0xFFFFD6  PBDR    (h83002)
+             0xFFFFD6  PBDR    (h83003)
              0xFFFFD7  PCDR    <-- ajoute ici
          Le firmware s'en sert intensivement en lecture-modification-
          ecriture (bset / bclr). Sans ces handlers, un fourre-tout qui
@@ -34,7 +34,7 @@
          l'etat du port est corrompu des l'init.
 
       2. Le controleur de bus (ABWCR / ASTCR / WCRH / WCRL) en
-         0xFFFFEC-0xFFFFEF n'est pas modelise par h83002.
+         0xFFFFEC-0xFFFFEF n'est pas modelise par h83003.
 
     MODE MCU : mode 4, etabli par les DIP par defaut du schema :
       sw1E OFF -> 5V sur MD2         -> MD2 = 1
@@ -119,7 +119,7 @@
       memorise le resultat en SRAM ; le meme test existe dans le
       burn-boot avec une autre variable, donc c'est structurel. Pour la
       syntaxe des callbacks de port du device h8, prendre modele sur un
-      driver existant :  grep -rl "H83002\|H83006\|H83048" src/mame/
+      driver existant :  grep -rl "H83003\|H83006\|H83048" src/mame/
     - SCI0 vers un rs232_port + null_modem, pour capturer proprement la
       sortie du DIN 7 / JP3 dans un fichier.
 
@@ -136,7 +136,7 @@
 
 #include "emu.h"
 
-#include "cpu/h8/h83002.h"
+#include "cpu/h8/h83003.h"
 #include "machine/nvram.h"
 
 namespace {
@@ -157,7 +157,7 @@ protected:
 	virtual void machine_start() override ATTR_COLD;
 
 private:
-	required_device<h83002_device> m_maincpu;
+	required_device<h83003_device> m_maincpu;
 	required_device<nvram_device> m_nvram;
 	required_ioport m_dsw;
 
@@ -170,7 +170,7 @@ private:
 	template <int Area> void area_w(offs_t offset, uint8_t data);
 
 	// Controleur de bus : ABWCR / ASTCR / WCRH / WCRL, absents de la carte
-	// interne de h83002. Les temps de bus n'ont aucun effet en emulation,
+	// interne de h83003. Les temps de bus n'ont aucun effet en emulation,
 	// on retient juste la valeur pour que la relecture soit coherente.
 	uint8_t bsc_r(offs_t offset);
 	void bsc_w(offs_t offset, uint8_t data);
@@ -293,12 +293,12 @@ void tcs6000_state::mem_map(address_map &map)
 	map(0xa00004, 0xa00004).lr8(NAME([] () { return 0x80; }));   // MSR : pret, en attente de commande
 
 	// --- aire 7 : rien de route, sauf le bloc interne au CPU en haut ----
-	// RAM interne sous la fenetre declaree par h83002 (0xFFFD10-0xFFFF0F).
+	// RAM interne sous la fenetre declaree par h83003 (0xFFFD10-0xFFFF0F).
 	// L'etendue exacte du 3003 reste a confirmer dans le hardware manual ;
 	// on ouvre large, si le firmware n'y touche pas ca ne coute rien.
 	map(0xffef10, 0xfffd0f).ram();
 
-	// --- registres on-chip absents de la carte h83002 -------------------
+	// --- registres on-chip absents de la carte h83003 -------------------
 	map(0xffffd5, 0xffffd5).rw(FUNC(tcs6000_state::pcddr_r), FUNC(tcs6000_state::pcddr_w));
 	map(0xffffd7, 0xffffd7).rw(FUNC(tcs6000_state::pcdr_r), FUNC(tcs6000_state::pcdr_w));
 	map(0xffffec, 0xffffef).rw(FUNC(tcs6000_state::bsc_r), FUNC(tcs6000_state::bsc_w));
@@ -340,7 +340,7 @@ INPUT_PORTS_END
 
 void tcs6000_state::tcs6000(machine_config &config)
 {
-	H83002(config, m_maincpu, 16_MHz_XTAL);
+	H83003(config, m_maincpu, 16_MHz_XTAL);
 	m_maincpu->set_addrmap(AS_PROGRAM, &tcs6000_state::mem_map);
 
 	// SRAM sauvegardee par pile via le MAX693. Vierge au premier
