@@ -4,140 +4,145 @@
 
     TC Electronic System 6000 / M6000 -- carte CPU H8 (M5100)
 
-    Reverse engineering du BIOS "H8 Main", extrait de M6bv20.ins.
+    Reverse engineering du BIOS "H8 Main" (M6bv20.ins) et de l'application
+    principale (S6KAppl.M6K).
     Schema de reference : cpu-m5100-3a2.pdf
 
-    ---------------------------------------------------------------------
+    =====================================================================
+    ECARTS 3002 / 3003 -- VERIFIES SUR LA CARTE INTERNE DU DEVICE
+    =====================================================================
+
+    h83003_device declare, contrairement au 3002 :
+      - un PORT C complet (0xFFFFD5 PCDDR, 0xFFFFD7 PCDR) avec un vrai
+        h8_port_device : la relecture des bits en sortie fonctionne, ce qui
+        etait le bug des sequences bset / bclr du firmware
+      - un PORT 5 (0xFFFFC8 DDR, 0xFFFFCA donnees)
+      - QUATRE canaux DMA (0xFFFF20-0xFFFF57) au lieu de deux
+      - la RAM interne en 0xFFFD10-0xFFFF0F, soit 512 octets comme le 3002
+
+    En revanche il NE declare PAS, d'ou les deux rustines qui subsistent :
+      - le controleur de bus ABWCR/ASTCR/WCRH/WCRL en 0xFFFFEC-0xFFFFEF
+      - MDCR en 0xFFFFF1
+
+    Note verifiee a l'execution : la carte interne du CPU est installee
+    PAR-DESSUS celle du driver. Le fourre-tout couvrant tout l'espace
+    n'empeche donc pas la SCI, les ports et le DMAC de fonctionner.
+
+    =====================================================================
     CPU
-    ---------------------------------------------------------------------
+    =====================================================================
 
-    Hitachi H8/3003 (HD6413003), H8/300H, ROMless, mode avance uniquement
-    (le mode normal 64 Ko n'existe pas sur cette declinaison), donc
-    adressage 24 bits et vecteurs d'exception sur 4 octets.
-
-    On instancie H83003, frere quasi identique, faute de device h83003 dans
-    MAME. Les registres que le 3002 ne couvre pas sont declares depuis la
-    carte du driver : MAME installe la carte interne du CPU par-dessus
-    celle du driver, donc il n'y a pas de conflit.
-
-    Deux ecarts 3002 / 3003 identifies a ce jour :
-
-      1. Le 3003 possede un PORT C, absent du 3002. Ses registres se
-         placent exactement dans les trous laisses par la carte du 3002 :
-             0xFFFFD4  PBDDR   (h83003)
-             0xFFFFD5  PCDDR   <-- ajoute ici
-             0xFFFFD6  PBDR    (h83003)
-             0xFFFFD7  PCDR    <-- ajoute ici
-         Le firmware s'en sert intensivement en lecture-modification-
-         ecriture (bset / bclr). Sans ces handlers, un fourre-tout qui
-         renvoie 0xFF perd chaque bit efface a l'operation suivante et
-         l'etat du port est corrompu des l'init.
-
-      2. Le controleur de bus (ABWCR / ASTCR / WCRH / WCRL) en
-         0xFFFFEC-0xFFFFEF n'est pas modelise par h83003.
+    Hitachi H8/3003 (HD6413003), H8/300H, ROMless, mode avance uniquement.
+    Adressage 24 bits, vecteurs d'exception sur 4 octets, big-endian.
 
     MODE MCU : mode 4, etabli par les DIP par defaut du schema :
       sw1E OFF -> 5V sur MD2         -> MD2 = 1
       sw1F OFF -> MD0/MD1 a la masse -> MD0/MD1 = 0
       MD2:MD1:MD0 = 100b = mode 4 (16 Mo, bus initial 16 bits)
-    Le firmware lit MDCR en 0xFFFFF1, masque avec 0x07 et compare a 3 pour
-    choisir quelle valeur d'ABWCR ecrire. Il faut donc renvoyer 4, sinon il
-    prend la branche mode 3 et configure le bus a l'envers.
+    Le firmware lit MDCR, masque avec 0x07 et compare a 3 pour choisir
+    quelle valeur d'ABWCR ecrire. Il DOIT lire 4.
 
-    ---------------------------------------------------------------------
+    =====================================================================
     CARTE MEMOIRE
-    ---------------------------------------------------------------------
+    =====================================================================
 
-    En mode avance 16 Mo, le H8/300H divise l'espace en 8 aires de 2 Mo et
-    CSn correspond a l'aire n. Le decodage du schema donne :
+    8 aires de 2 Mo, CSn <-> aire n :
 
-      aire 0  CS0  0x000000  BOOT_CS  -> FLASH_CS via DIP 1  (ROM boot)
-                                      -> FPGA PCM_BUS_CS via DIP 3 (CARD boot)
-      aire 1  CS1  0x200000  SRAM_CS  -> SRAM via un MAX693 (donc NVRAM)
-      aire 2  CS2  0x400000  PCM-MEM  -> PCMCIA_MEM_CS via DIP 2 (ROM boot)
-                                      -> FLASH_CS via DIP 4      (CARD boot)
+      aire 0  CS0  0x000000  BOOT_CS  -> 28F800 (1 Mo) via DIP 1
+      aire 1  CS1  0x200000  SRAM_CS  -> SRAM 256 Ko via MAX693 (NVRAM)
+      aire 2  CS2  0x400000  PCM-MEM  -> PCMCIA via DIP 2
       aire 3  CS3  0x600000  PCM-REG  -> PCMCIA_REG_CS
-      aire 4  CS4  0x800000  BUS_CS   -> FPGA BUS_CS
+      aire 4  CS4  0x800000  BUS_CS   -> FPGA
       aire 5  CS5  0xA00000  FD_CS    -> controleur de disquette
-      aire 6  CS6  0xC00000  OPT_CS   -> connecteur du PCB, non peuple sur
-                                         la machine de reference
+      aire 6  CS6  0xC00000  OPT_CS   -> connecteur carte reseau
       aire 7  CS7  0xE00000  non route
 
-    Le croisement DIP 2 / DIP 4 est le mecanisme central : boot_cs et
-    pcmcia_mem_cs echangent leurs destinations. En CARD boot la carte
-    PCMCIA est en 0x000000 et la flash en 0x400000 -- ce que le burn-boot
-    confirme, il reference 0x400000 neuf fois alors que le BIOS jamais.
-    Configuration modelisee ici : ROM boot (DIP ON ON OFF OFF OFF OFF ON ON).
+    Confirme par le firmware : ABWCR = 0xFC (aires 0 et 1 en 16 bits),
+    ASTCR = 0xFD (seule l'aire 1 en 2 etats), SP initial 0x240000.
 
-    ---------------------------------------------------------------------
-    RELEVES D'EXECUTION
-    ---------------------------------------------------------------------
+    Contenu de la flash :
+      0x000000-0x01FFFF  BIOS "H8 Main", 128 Ko
+      0x020000-0x0D59FF  application, 726 Ko. En-tete : point d'entree
+                         0x0002002C, version "Appl.v.4.00", date 05/05/09.
+      0x0D5A00-0x0FFFFF  libre
 
-    Confirmations apportees par le firmware lui-meme :
-      ABWCR = 0xFC   -> aires 0 et 1 en 16 bits, le reste en 8 bits.
-                        Colle au 28F800 (x16) et aux deux SRAM octet
-                        (paire sur D8-D15, impaire sur D0-D7).
-      ASTCR = 0xFD   -> seule l'aire 1 en acces 2 etats (SRAM rapide).
-      SP    = 0x240000 -> sommet de la SRAM en 0x23FFFF, soit 256 Ko.
+    =====================================================================
+    CONTROLEUR DE DISQUETTE
+    =====================================================================
 
-    Plus tard dans le boot, le firmware reecrit ABWCR = 0xBC : le bit 6
-    passe a zero, donc il active l'acces 16 bits sur l'aire 6 avant d'y
-    lire quatre octets en boucle (PC = 0x8CDC). On ne configure pas un bus
-    16 bits pour un connecteur vide : l'hypothese de travail est que
-    OPT_CS porte la carte reseau, et que ces quatre octets sont un
-    autoselect de sa flash -- cf. la chaine "Ethernet Flash Size %i Kb
-    Type %04x:%04x", soit deux valeurs 16 bits. Le fourre-tout renvoyant
-    0xFF, la boucle ne converge pas ; c'est le point de blocage actuel.
+    Identifie comme un 82077 ou compatible, pas un uPD765 d'origine :
 
-    Sonde de la flash : elle tourne depuis la SRAM (PC = 0x22019E,
-    0x220092), le firmware ayant recopie ses routines en RAM avant de
-    passer le composant en mode commande. Elle teste les deux familles,
-    Intel (0xFF puis 0x90 a l'offset 0) puis AMD/Fujitsu (deverrouillage
-    0xAAAA / 0x5554, autoselect 0x90, reset 0xF0) -- les quatre familles
-    des chaines du BIOS.
+      - disposition PC : +2 DOR (0x0C ecrit : moteur arrete, reset
+        relache, interruptions autorisees), +4 MSR, +5 FIFO
+      - le firmware emet la commande 0x10 (VERSION) et attend 0x90 en
+        retour ; VERSION n'existe que sur les 82077 et derives
+      - pilotage en DMA : PA0 porte FD_TEND, d'ou les centaines de
+        lectures de registres dma:0 / dma:1 dans les logs
 
-    Controleur de disquette : cablage PC confirme. Ecriture de 0x0C en
-    +0x02 (registre de sortie numerique : moteur arrete, reset relache,
-    interruptions autorisees) puis sondage repete de +0x04 (registre de
-    statut principal). Un device de la famille upd765 en 0xA00000 devrait
-    convenir.
+    L'IRQ est sur IRQ0 : le firmware fait bclr #0 sur IER (0xFFFFF5)
+    avant d'attaquer le FDC. Le DRQ est cable sur le canal 0 du DMAC
+    (H8_INPUT_LINE_DREQ0) et le TEND0 du H8 sur l'entree TC du 82077.
 
-    Sortie serie : fonctionnelle. Le firmware emet "BOOT Ver 2.0 loading"
-    (chaine "BOOT Ver. %s loading" en 0x1D53A) apres avoir passe son
-    auto-verification de somme.
+    =====================================================================
+    TABLE DE DISPATCH EN RAM
+    =====================================================================
 
-    ---------------------------------------------------------------------
-    A FAIRE
-    ---------------------------------------------------------------------
+    La table de vecteurs en ROM ne contient que des JMP vers une table
+    miroir en RAM, a 0xFFFD10 + (vecteur x 4), ce qui rend les handlers
+    reinstallables. Vidage a l'execution : tous les slots contiennent
+    56 70 00 00 (RTE + deux NOP), sauf quatre :
 
-    - Aire 6 : decider s'il faut simuler une absence de carte reseau (le
-      BIOS gere le cas, cf. "No Ethernet Card or Boot software") ou lui
-      repondre un identifiant plausible. Depend de la condition de sortie
-      de la boucle en 0x8CDC.
-    - Controleur de disquette : instancier un upd765 en 0xA00000.
-    - Ports paralleles. Le firmware teste le port A bit 1 en 0x148 et
-      memorise le resultat en SRAM ; le meme test existe dans le
-      burn-boot avec une autre variable, donc c'est structurel. Pour la
-      syntaxe des callbacks de port du device h8, prendre modele sur un
-      driver existant :  grep -rl "H83003\|H83006\|H83048" src/mame/
-    - SCI0 vers un rs232_port + null_modem, pour capturer proprement la
-      sortie du DIN 7 / JP3 dans un fichier.
+      slot 0xFFFD3C  v11  TRAPA #3     -> 0x0046A0
+      slot 0xFFFD80  v28  ITU1 IMIA    -> 0x000BCC  (tic systeme)
+      slot 0xFFFDE0  v52  SCI0 erreur  -> 0x004D66
+      slot 0xFFFDE4  v53  SCI0 RX      -> 0x004D14
 
-    Watchpoints utiles (console du debugger, nombres en hexadecimal) :
-      -- sortie serie (TDR0)
-         wpset ffffb3,1,w,1,{printf "%c",wpdata; g}
-      -- moment ou la SCI est armee (SCR0)
-         wpset ffffb2,1,w
-      -- ecriture de l'IP par defaut (0xC0A801F9 = 192.168.1.249) dans la
-         NVRAM au premier boot, ce qui localise le bloc de configuration
-         wpset 200000,40000,w,wpdata==0xc0,{printf "IP defaut en %08X (PC=%08X)\n",wpaddr,pc; g}
+    Le handler de TRAPA #3 en 0x46A0 fait sub.l/mov.b #2/rte : c'est le
+    stub "service non installe", et le code appelant (0x19D2) traite le
+    retour 2 comme une erreur fatale (code 20). C'est le point de blocage
+    actuel : la couche disque n'etant jamais initialisee, elle n'installe
+    jamais son vrai handler.
+
+    =====================================================================
+    LED DE FACE AVANT
+    =====================================================================
+
+    PA4 a PA7 (broches 109-112), anode cote port : un bit a 1 allume.
+    Sequence observee sur PADR, quartet haut : F (les quatre, test) ->
+    0 (aucune) -> E (PA7,6,5) -> C (PA7,6). Indicateur de progression a
+    rebours, un voyant s'eteint par etape franchie.
+
+    Entrees du port A (PADDR = 0xF8, donc PA0-PA2 en entree) :
+      PA0  FD_TEND    fin de transfert DMA disquette
+      PA1  X-DETECT   vers un connecteur de la carte mere
+      PA2  SMPTE_IN   vers un connecteur de la carte mere
+
+    PA1 conditionne une branche des 0x148. Non cable ici : a tester dans
+    les deux etats pour voir si la trajectoire change.
+
+    =====================================================================
+    WATCHPOINTS UTILES (console du debugger, nombres en hexadecimal)
+    =====================================================================
+
+      sortie serie (TDR0)
+        wpset ffffb3,1,w,1,{printf "%c",wpdata; g}
+      activation de la SCI (SCR0)
+        wpset ffffb2,1,w
+      ecriture de l'IP par defaut 0xC0A801F9 = 192.168.1.249
+        wpset 200000,40000,w,wpdata==0xc0,{printf "IP en %08X PC=%08X\n",wpaddr,pc; g}
+      desassemblage complet vers un fichier
+        dasm bios.asm,f4,1dd00
 
 ***************************************************************************/
 
 #include "emu.h"
 
 #include "cpu/h8/h83003.h"
+#include "cpu/h8/h8_dma.h"
+#include "imagedev/floppy.h"
+#include "machine/intelfsh.h"
 #include "machine/nvram.h"
+#include "machine/upd765.h"
 
 namespace {
 
@@ -147,7 +152,9 @@ public:
 	tcs6000_state(const machine_config &mconfig, device_type type, const char *tag)
 		: driver_device(mconfig, type, tag)
 		, m_maincpu(*this, "maincpu")
+		, m_flash(*this, "flash")
 		, m_nvram(*this, "nvram")
+		, m_fdc(*this, "fdc")
 		, m_dsw(*this, "DSW")
 	{ }
 
@@ -158,37 +165,40 @@ protected:
 
 private:
 	required_device<h83003_device> m_maincpu;
+	required_device<amd_29f800b_16bit_device> m_flash;
 	required_device<nvram_device> m_nvram;
+	required_device<n82077aa_device> m_fdc;
 	required_ioport m_dsw;
 
 	void mem_map(address_map &map) ATTR_COLD;
 
-	// Journalisation par aire : le log nomme le composant au lieu de
-	// cracher une adresse brute, ce qui rend une centaine de lignes
-	// lisible d'un coup d'oeil.
 	template <int Area> uint8_t area_r(offs_t offset);
 	template <int Area> void area_w(offs_t offset, uint8_t data);
 
-	// Controleur de bus : ABWCR / ASTCR / WCRH / WCRL, absents de la carte
-	// interne de h83003. Les temps de bus n'ont aucun effet en emulation,
-	// on retient juste la valeur pour que la relecture soit coherente.
-	uint8_t bsc_r(offs_t offset);
+	// Pontage du DMAC pour les transferts disquette, voir le commentaire
+	// detaille au-dessus de la definition.
+	uint16_t flash_r(offs_t offset);
+	void flash_w(offs_t offset, uint16_t data);
+
+	void fdc_drq_w(int state);
+	TIMER_CALLBACK_MEMBER(tc_pulse);
+	emu_timer *m_tc_timer = nullptr;
+	uint32_t m_dma_dest = 0;
+	uint32_t m_dma_count = 0;
+	bool m_dma_running = false;
+	bool m_dma_reenter = false;
+
+
+	// Controleur de bus, non declare par h83003_device.
+	uint8_t bsc_r(offs_t offset) { return m_bsc[offset]; }
 	void bsc_w(offs_t offset, uint8_t data);
 
-	// Port C, present sur le 3003 mais pas sur le 3002.
-	uint8_t pcddr_r();
-	void pcddr_w(uint8_t data);
-	uint8_t pcdr_r();
-	void pcdr_w(uint8_t data);
-
-	// MDCR : les broches de mode sont cablees en dur par les DIP 5 et 6.
-	uint8_t mdcr_r() { return 0x04; }   // mode 4
+	// MDCR, non declare par h83003_device.
+	uint8_t mdcr_r() { return 0x04; }
 
 	static char const *const AREA_NAMES[8];
 
 	uint8_t m_bsc[4] = { 0xff, 0xff, 0xff, 0xff };
-	uint8_t m_pcddr = 0x00;
-	uint8_t m_pcdr = 0x00;
 };
 
 char const *const tcs6000_state::AREA_NAMES[8] = {
@@ -198,16 +208,24 @@ char const *const tcs6000_state::AREA_NAMES[8] = {
 	"aire3/CS3 PCM-REG (pcmcia)",
 	"aire4/CS4 BUS_CS (fpga)",
 	"aire5/CS5 FD_CS (floppy)",
-	"aire6/CS6 OPT_CS (carte reseau ?)",
+	"aire6/CS6 OPT_CS (carte reseau)",
 	"aire7/CS7 non route"
 };
 
 
 void tcs6000_state::machine_start()
 {
+	// tc_w() de upd765 appelle live_sync() et general_continue(), donc il ne
+	// doit PAS etre invoque depuis le callback DRQ : celui-ci s'execute
+	// depuis fifo_push(), a l'interieur de live_run(). Resynchroniser la
+	// machine a etats pendant qu'elle est sur la pile corrompt son point de
+	// controle et elle ne repart jamais. On differe donc l'impulsion.
+	m_tc_timer = timer_alloc(FUNC(tcs6000_state::tc_pulse), this);
+
 	save_item(NAME(m_bsc));
-	save_item(NAME(m_pcddr));
-	save_item(NAME(m_pcdr));
+	save_item(NAME(m_dma_dest));
+	save_item(NAME(m_dma_count));
+	save_item(NAME(m_dma_running));
 }
 
 
@@ -225,11 +243,6 @@ void tcs6000_state::area_w(offs_t offset, uint8_t data)
 	logerror("%s: ECRITURE %s +0x%06X = 0x%02X\n", machine().describe_context(), AREA_NAMES[Area], offset, data);
 }
 
-uint8_t tcs6000_state::bsc_r(offs_t offset)
-{
-	return m_bsc[offset];
-}
-
 void tcs6000_state::bsc_w(offs_t offset, uint8_t data)
 {
 	static char const *const names[4] = { "ABWCR", "ASTCR", "WCRH", "WCRL" };
@@ -237,85 +250,147 @@ void tcs6000_state::bsc_w(offs_t offset, uint8_t data)
 	logerror("%s: %s = 0x%02X\n", machine().describe_context(), names[offset], data);
 }
 
-// Sur les ports du H8, les registres de direction sont en ecriture seule et
-// relisent 0xFF : c'est ce que fait h8_port_device::ff_r. On reproduit ce
-// comportement pour rester coherent avec les autres ports.
-uint8_t tcs6000_state::pcddr_r()
+
+// ---------------------------------------------------------------------
+// Pontage du DMAC pour les transferts disquette
+// ---------------------------------------------------------------------
+//
+// Le firmware programme le canal 0 du DMAC en mode adresse complete avec
+// MARA = 0xA00005, c'est-a-dire qu'il fait lire le FIFO du FDC PAR SON
+// ADRESSE, a travers le bus. Il n'y a pas de DACK sur cette carte, et
+// h8_dma.cpp ne reserve d'ailleurs le chemin DACK qu'au mode SAE_DACK.
+//
+// Or dans MAME le protocole DRQ du upd765_family_device ne s'acquitte que
+// par dma_r(), la voie DACK. Une lecture par l'adresse mappee renvoie du
+// vide et laisse DRQ leve. Comme le canal est arme en declenchement sur
+// front avec SUSPEND_AFTER_TRANSFER, il lui faut un front montant par
+// octet : DRQ ne redescendant jamais, un seul octet passe, puis le
+// controleur parcourt la piste entiere et signale un overrun (ST1 = 0x90).
+//
+// Les deux devices sont individuellement coherents, leurs conventions ne
+// se rencontrent simplement pas. On effectue donc le transfert ici, en
+// lisant par dma_r() qui gere le protocole -- et SANS propager la ligne au
+// CPU, pour que le canal reste suspendu et ne transfere rien en double.
+//
+// Correctif propre a envisager en amont : soit h8_dma reconnait un acces
+// DACK en mode adresse complete, soit upd765 acquitte aussi sur fifo_r.
+
+// La flash est un vrai composant, pas une region ROM : le firmware doit
+// pouvoir l'identifier par sa sequence d'autoselect, l'effacer et la
+// programmer. On journalise les ecritures au passage, ce sont les commandes.
+// AMD_29F800B_16BIT est l'une des quatre puces que le firmware reconnait
+// (AM29F800B), en 1 Mo et 16 bits comme le 28F800 de la carte.
+uint16_t tcs6000_state::flash_r(offs_t offset)
 {
-	return 0xff;
+	return m_flash->read(offset);
 }
 
-void tcs6000_state::pcddr_w(uint8_t data)
+void tcs6000_state::flash_w(offs_t offset, uint16_t data)
 {
-	m_pcddr = data;
-	logerror("%s: PCDDR = 0x%02X\n", machine().describe_context(), data);
+	logerror("%s: FLASH +0x%06X = 0x%04X\n", machine().describe_context(), offset << 1, data);
+	m_flash->write(offset, data);
 }
 
-// Le registre de donnees, lui, doit relire ce qui a ete ecrit, sinon les
-// sequences bset / bclr du firmware perdent les bits precedents.
-uint8_t tcs6000_state::pcdr_r()
+
+TIMER_CALLBACK_MEMBER(tcs6000_state::tc_pulse)
 {
-	return m_pcdr;
+	m_fdc->tc_w(true);
+	m_fdc->tc_w(false);
 }
 
-void tcs6000_state::pcdr_w(uint8_t data)
+
+void tcs6000_state::fdc_drq_w(int state)
 {
-	m_pcdr = data;
-	logerror("%s: PCDR = 0x%02X\n", machine().describe_context(), data);
+	if (!state || m_dma_reenter)
+		return;
+
+	m_dma_reenter = true;
+	address_space &space = m_maincpu->space(AS_PROGRAM);
+
+	if (!m_dma_running)
+	{
+		// Premiere demande du transfert : on preleve les parametres du
+		// canal 0. MARB tient la destination sur 0xFFFF28 (poids fort) et
+		// 0xFFFF2A (poids faible), ETCRA le compteur sur 0xFFFF24.
+		m_dma_dest  = ((space.read_word(0xffff28) & 0xff) << 16) | space.read_word(0xffff2a);
+		m_dma_count = space.read_word(0xffff24);
+		if (m_dma_count == 0)
+			m_dma_count = 0x10000;
+		m_dma_running = true;
+		logerror("pontage DMA : %u octets du FDC vers 0x%06X\n", m_dma_count, m_dma_dest);
+	}
+
+	space.write_byte(m_dma_dest++, m_fdc->dma_r());
+
+	if (--m_dma_count == 0)
+	{
+		// Fin de transfert. Sur la vraie carte le DMAC leve TEND0, cable
+		// vers l'entree TC du controleur ; on reproduit l'impulsion.
+		// Impulsion TC differee : voir le commentaire dans machine_start().
+		// tc_done est par ailleurs un verrou collant que seul start_command
+		// remet a zero, donc la duree de l'impulsion importe peu ; c'est le
+		// contexte d'appel qui compte.
+		m_tc_timer->adjust(attotime::zero);
+
+		// On remet ETCRA a zero pour que le canal reflete l'achevement, au
+		// cas ou le firmware verifie le compteur. En revanche on ne touche
+		// PAS a DTCRA : y effacer DTE provoquait un "forced abort" du DMAC
+		// de MAME.
+		space.write_word(0xffff24, 0);
+
+		m_dma_running = false;
+		logerror("pontage DMA : transfert termine\n");
+	}
+
+	m_dma_reenter = false;
 }
 
 
 void tcs6000_state::mem_map(address_map &map)
 {
-	// Doit rester la PREMIERE entree. Dans une address_map MAME les entrees
-	// suivantes ont priorite, donc chaque declaration plus bas remplace ce
-	// fourre-tout sur sa plage.
+	// Doit rester la PREMIERE entree : les entrees suivantes ont priorite,
+	// donc ce fourre-tout n'attrape que ce qui n'est pas declare plus bas.
 	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::area_r<7>), FUNC(tcs6000_state::area_w<7>));
 
-	// --- aire 0 : 28F800, 1 Mo (ROM boot) -------------------------------
-	// Les ecritures sont journalisees et non ignorees : dans une fenetre de
-	// flash, une ecriture est une sequence de commande.
-	map(0x000000, 0x0fffff).rom().region("flash", 0).w(FUNC(tcs6000_state::area_w<0>));
+	// aire 0 : flash 28F800, 1 Mo. Ecritures journalisees et non ignorees :
+	// dans une fenetre de flash, une ecriture est une commande.
+	map(0x000000, 0x0fffff).rw(FUNC(tcs6000_state::flash_r), FUNC(tcs6000_state::flash_w));
 	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_r<0>), FUNC(tcs6000_state::area_w<0>));
 
-	// --- aire 1 : SRAM sauvegardee par pile, 256 Ko ---------------------
+	// aire 1 : SRAM sauvegardee par pile, 256 Ko
 	map(0x200000, 0x23ffff).ram().share("nvram");
 	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_r<1>), FUNC(tcs6000_state::area_w<1>));
 
-	// --- aires 2 a 6 ----------------------------------------------------
 	map(0x400000, 0x5fffff).rw(FUNC(tcs6000_state::area_r<2>), FUNC(tcs6000_state::area_w<2>));
 	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_r<3>), FUNC(tcs6000_state::area_w<3>));
 	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_r<4>), FUNC(tcs6000_state::area_w<4>));
+
+	// aire 5 : le fourre-tout d'abord, puis le FDC par-dessus, afin de
+	// continuer a journaliser le reste de l'aire.
 	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_r<5>), FUNC(tcs6000_state::area_w<5>));
+	map(0xa00000, 0xa00007).m(m_fdc, FUNC(n82077aa_device::map));
+
 	map(0xc00000, 0xdfffff).rw(FUNC(tcs6000_state::area_r<6>), FUNC(tcs6000_state::area_w<6>));
 
-	// dans mem_map(), apres la ligne de l'aire 5
-	map(0xa00004, 0xa00004).lr8(NAME([] () { return 0x80; }));   // MSR : pret, en attente de commande
-
-	// --- aire 7 : rien de route, sauf le bloc interne au CPU en haut ----
-	// RAM interne sous la fenetre declaree par h83003 (0xFFFD10-0xFFFF0F).
-	// L'etendue exacte du 3003 reste a confirmer dans le hardware manual ;
-	// on ouvre large, si le firmware n'y touche pas ca ne coute rien.
-	map(0xffef10, 0xfffd0f).ram();
-
-	// --- registres on-chip absents de la carte h83003 -------------------
-	map(0xffffd5, 0xffffd5).rw(FUNC(tcs6000_state::pcddr_r), FUNC(tcs6000_state::pcddr_w));
-	map(0xffffd7, 0xffffd7).rw(FUNC(tcs6000_state::pcdr_r), FUNC(tcs6000_state::pcdr_w));
+	// Rustines : registres que h83003_device ne declare pas.
+	// Controleur de bus (ABWCR / ASTCR / WCRH / WCRL) :
 	map(0xffffec, 0xffffef).rw(FUNC(tcs6000_state::bsc_r), FUNC(tcs6000_state::bsc_w));
+	// MDCR force au mode 4 (broches MD cablees par les DIP 5 et 6) :
 	map(0xfffff1, 0xfffff1).r(FUNC(tcs6000_state::mdcr_r));
 }
 
 
+static void tcs6000_floppies(device_slot_interface &device)
+{
+	device.option_add("35hd", FLOPPY_35_HD);
+}
+
+
 static INPUT_PORTS_START( tcs6000 )
-	// DIP interne SW1 d'apres le schema. Position relevee sur la machine :
-	// ON ON OFF OFF OFF OFF ON ON, soit ROM boot.
-	//
-	// Ces switches ne sont pas encore cables dans le driver : ils servent
-	// pour l'instant de documentation executable.
-	//
-	// Les positions 5 et 6 sont absentes volontairement : elles ne sont pas
-	// des entrees logicielles mais cablent MD0/MD1/MD2, donc elles sont
-	// refletees par mdcr_r() et non par un port.
+	// DIP interne SW1. Position relevee sur la machine : ON ON OFF OFF OFF
+	// OFF ON ON, soit ROM boot. Pas encore cables : documentation
+	// executable. Les positions 5 et 6 cablent MD0/MD1/MD2 et sont donc
+	// refletees par mdcr_r(), pas par un port.
 	PORT_START("DSW")
 	PORT_DIPNAME( 0x01, 0x01, "1: BOOT_CS -> FLASH_CS (ROM boot)" )         PORT_DIPLOCATION("SW1:1")
 	PORT_DIPSETTING(    0x00, DEF_STR( Off ) )
@@ -344,13 +419,61 @@ void tcs6000_state::tcs6000(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &tcs6000_state::mem_map);
 
 	// SRAM sauvegardee par pile via le MAX693. Vierge au premier
-	// demarrage : le firmware devrait detecter une signature invalide et
-	// installer ses valeurs par defaut, dont l'IP 192.168.1.249.
+	// demarrage : le firmware doit installer ses valeurs par defaut.
 	NVRAM(config, m_nvram, nvram_device::DEFAULT_ALL_0);
+
+	// Contenu initial repris de la ROM_REGION portant le meme tag que le
+	// device. Attention : intelfsh implemente device_nvram_interface, donc
+	// le contenu programme PERSISTE dans nvram/tcs6000/. Effacer ce dossier
+	// pour repartir d'une flash d'usine.
+	AMD_29F800B_16BIT(config, m_flash);
+
+	// =================================================================
+	// FDC 82077 -- disposition PC confirmee par le firmware
+	// =================================================================
+	// +2 DOR (0x0C ecrit : moteur arrete, reset relache, interruptions
+	// autorisees), +4 MSR, +5 FIFO. Le firmware emet la commande 0x10
+	// (VERSION) et attend 0x90, ce qui exclut un uPD765 d'origine.
+	N82077AA(config, m_fdc, 24_MHz_XTAL);
+
+	// IRQ0 : le firmware fait bclr #0 sur IER (0xFFFFF5) avant d'attaquer
+	// le FDC.
+	m_fdc->intrq_wr_callback().set_inputline(m_maincpu, 0);
+
+	// DRQ : on ne le propage PAS au canal 0 du DMAC. Le transfert est
+	// effectue par fdc_drq_w(), pour la raison detaillee au-dessus de cette
+	// fonction. Pour revenir au cablage direct :
+	//     m_fdc->drq_wr_callback().set_inputline(m_maincpu, H8_INPUT_LINE_DREQ0);
+	m_fdc->drq_wr_callback().set(FUNC(tcs6000_state::fdc_drq_w));
+
+	// TEND0 du H8 vers l'entree TC du 82077. C'est le sens correct : PA0
+	// porte FD_TEND, qui est une fonction alternative de sortie du DMAC et
+	// non une entree, malgre PADDR = 0xF8. Le H8 signale donc la fin de
+	// transfert au controleur.
+	// tc_w prend un bool, alors qu'un devcb_write_line exige une signature
+	// void(int) : on ne peut donc pas le passer directement en delegue, il
+	// faut une lambda pour faire la conversion.
+	// Note : avec le pontage actif, le DMAC ne decompte jamais et ne leve
+	// donc jamais TEND0 ; c'est fdc_drq_w() qui pulse tc_w. On conserve le
+	// cablage pour le jour ou le pontage deviendra inutile.
+	m_maincpu->tend0().set([this] (int state) { m_fdc->tc_w(state != 0); });
+
+	// Deux connecteurs. Le firmware adresse l'UNITE 1 dans ses commandes
+	// SEEK et READ DATA (premier octet de parametre = 0x01), ce qui est
+	// coherent avec un lecteur unique straple en DS1 sur nappe droite --
+	// le suffixe -C429 du FD-235HF designe justement une configuration de
+	// cavaliers. On declare les deux pour ne rien presumer : monter l'image
+	// sur -flop2 pour viser fdc:1.
+	FLOPPY_CONNECTOR(config, "fdc:0", tcs6000_floppies, "35hd",
+			floppy_image_device::default_pc_floppy_formats);
+	FLOPPY_CONNECTOR(config, "fdc:1", tcs6000_floppies, "35hd",
+			floppy_image_device::default_pc_floppy_formats);
 }
 
 
 ROM_START( tcs6000 )
+	// 28F800 = 8 Mbit = 1 Mo. Le tag doit correspondre a celui du device
+	// flash pour qu'intelfsh y prenne son contenu initial.
 	ROM_REGION16_BE( 0x100000, "flash", ROMREGION_ERASEFF )
 	ROM_LOAD( "m6bv20_bios.bin", 0x000000, 0x020000, CRC(b2f23ac6) SHA1(e79024f9fa8f6d5bca21184cb27d5252c026fe65) )
 	ROM_LOAD( "s6kappl.m6k",     0x020000, 0x0b5a00, CRC(6af5907b) SHA1(35d5c71c408405fb00f99df6b8af84940a2882a3) )

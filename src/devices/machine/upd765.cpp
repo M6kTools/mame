@@ -20,7 +20,8 @@
 #define LOG_LIVE    (1U << 12)  // Live states
 #define LOG_DONE    (1U << 13)  // Command done
 
-#define VERBOSE (LOG_GENERAL | LOG_WARN)
+//#define VERBOSE (LOG_GENERAL | LOG_WARN)
+#define VERBOSE (LOG_GENERAL | LOG_WARN | LOG_COMMAND | LOG_RW | LOG_STATE | LOG_DONE | LOG_TCIRQ)
 
 #include "logmacro.h"
 
