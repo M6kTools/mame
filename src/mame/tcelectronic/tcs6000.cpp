@@ -282,7 +282,13 @@ void tcs6000_state::bsc_w(offs_t offset, uint8_t data)
 // (AM29F800B), en 1 Mo et 16 bits comme le 28F800 de la carte.
 uint16_t tcs6000_state::flash_r(offs_t offset)
 {
-	return m_flash->read(offset);
+	const uint16_t data = m_flash->read(offset);
+	// L'autoselect AMD renvoie l'identifiant constructeur en offset mot 0 et
+	// l'identifiant composant en offset 1. On ne journalise que ces deux-la :
+	// tout le reste de la plage sert aux lectures d'instructions du CPU.
+	if (offset <= 1 && !machine().side_effects_disabled())
+		logerror("%s: FLASH R +0x%06X = 0x%04X\n", machine().describe_context(), offset << 1, data);
+	return data;
 }
 
 void tcs6000_state::flash_w(offs_t offset, uint16_t data)
@@ -421,6 +427,7 @@ void tcs6000_state::tcs6000(machine_config &config)
 	// SRAM sauvegardee par pile via le MAX693. Vierge au premier
 	// demarrage : le firmware doit installer ses valeurs par defaut.
 	NVRAM(config, m_nvram, nvram_device::DEFAULT_ALL_0);
+	//NVRAM(config, m_nvram, nvram_device::DEFAULT_RANDOM);
 
 	// Contenu initial repris de la ROM_REGION portant le meme tag que le
 	// device. Attention : intelfsh implemente device_nvram_interface, donc
@@ -475,7 +482,10 @@ ROM_START( tcs6000 )
 	// 28F800 = 8 Mbit = 1 Mo. Le tag doit correspondre a celui du device
 	// flash pour qu'intelfsh y prenne son contenu initial.
 	ROM_REGION16_BE( 0x100000, "flash", ROMREGION_ERASEFF )
-	ROM_LOAD( "m6bv20_bios.bin", 0x000000, 0x020000, CRC(b2f23ac6) SHA1(e79024f9fa8f6d5bca21184cb27d5252c026fe65) )
+	//ROM_LOAD( "m6bv20_bios.bin", 0x000000, 0x020000, CRC(b2f23ac6) SHA1(e79024f9fa8f6d5bca21184cb27d5252c026fe65) )
+	//ROM_LOAD( "m6bv20_bios_verbose.bin", 0x000000, 0x020000, CRC(d9e80693) SHA1(0e0ed12029c0d438b5b95b589782e52a9d61e423) )	
+	//ROM_LOAD( "m6bv20_bios_disk.bin", 0x000000, 0x020000, CRC(94e7ab0f) SHA1(cd5e032aece2a7a25d6b97e63bff8dca9175fc00) )	
+	ROM_LOAD( "m6bv20_bios_disk_verbose.bin", 0x000000, 0x020000, CRC(cdcbf5d8) SHA1(b58b04646ae386e868d5c8bade85e46f3b00adf2) )	
 	ROM_LOAD( "s6kappl.m6k",     0x020000, 0x0b5a00, CRC(6af5907b) SHA1(35d5c71c408405fb00f99df6b8af84940a2882a3) )
 ROM_END
 
