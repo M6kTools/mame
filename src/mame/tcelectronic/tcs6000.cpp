@@ -146,8 +146,21 @@
 
 #define LOG_FLOPPY
 
+// Remplit la fenetre partagee de la carte reseau d'un motif ou chaque mot
+// de 16 bits contient son propre offset. Les valeurs rapportees par
+// l'autotest -- version de boot, taille de flash, type -- revelent alors
+// directement OU le firmware lit chaque champ. Meme methode que la sonde
+// qui a permis de localiser le numero de serie dans l'EEPROM.
+// A commenter une fois la cartographie faite.
+//#define ETH_PROBE_PATTERN
+
+#define LOG_ETHERNET
+#define LOG_LCD
+
 
 #include "emu.h"
+
+#include <algorithm>
 
 #include "bus/rs232/rs232.h"
 #include "cpu/h8/h83003.h"
@@ -192,6 +205,7 @@ public:
 
 protected:
 	virtual void machine_start() override ATTR_COLD;
+	virtual void machine_reset() override ATTR_COLD;
 
 private:
 	required_device<h83003_device> m_maincpu;
@@ -204,8 +218,88 @@ private:
 
 	void mem_map(address_map &map) ATTR_COLD;
 
-	template <area_t Area> uint8_t area_r(offs_t offset);
-	template <area_t Area> void area_w(offs_t offset, uint8_t data);
+	// --- un handler dedie par aire, plus un fourre-tout -----------------
+	// Chacun peut evoluer vers un vrai modele sans toucher aux autres. Le
+	// corps commun de journalisation est factorise dans log_read/log_write.
+	uint8_t area_flash_r(offs_t offset);
+	void    area_flash_w(offs_t offset, uint8_t data);
+	uint8_t area_nvram_r(offs_t offset);
+	void    area_nvram_w(offs_t offset, uint8_t data);
+	uint8_t area_pcmcia_mem_r(offs_t offset);
+	void    area_pcmcia_mem_w(offs_t offset, uint8_t data);
+	uint8_t area_pcmcia_reg_r(offs_t offset);
+	void    area_pcmcia_reg_w(offs_t offset, uint8_t data);
+	uint8_t area_fpga_r(offs_t offset);
+	void    area_fpga_w(offs_t offset, uint8_t data);
+	uint8_t area_floppy_r(offs_t offset);
+	void    area_floppy_w(offs_t offset, uint8_t data);
+	uint8_t area_ethernet_r(offs_t offset);
+	void    area_ethernet_w(offs_t offset, uint8_t data);
+	uint8_t catchall_r(offs_t offset);
+	void    catchall_w(offs_t offset, uint8_t data);
+
+	void log_read(area_t area, offs_t offset);
+	void log_write(area_t area, offs_t offset, uint8_t data);
+
+	// --- carte reseau (aire 6) ------------------------------------------
+	// La vraie carte est un sous-systeme autonome : un NET+ARM de
+	// NETSilicon executant pSOS+ depuis sa propre flash de 4 Mo. On ne
+	// l'emule pas, on se contente de satisfaire la poignee de main que le
+	// H8 attend, decodee en 0x008C90 du BIOS :
+	//   - relachement du reset sur P6 bit 2
+	//   - attente de 0xDEADBABE a l'adresse pointee par 0x2204CC
+	//   - delai de garde de 3000 tics
+	// Le reste de la fenetre se comporte comme de la memoire partagee, ce
+	// qui devrait aussi faire passer le test annonce par la chaine
+	// "Ethernet interface write/read test OK".
+	// La carte reelle est un NET+ARM avec sa propre RAM, donc la fenetre
+	// partagee est vraisemblablement bien plus large que ce que le firmware
+	// touche. On la dimensionne large pour que le test ecriture/lecture
+	// aboutisse, quel que soit l'offset qu'il emploie.
+	static constexpr unsigned ETH_WINDOW = 0x10000;
+
+	// Boite aux lettres, decodee en 0x008D82 du BIOS. L'hote depose une
+	// commande dans le mot a +0x4C avec le bit 15 pose, la carte la traite
+	// puis efface ce bit, et l'hote lit le resultat dans le mot a +0x4E.
+	// Delai de garde de 6000 tics, apres quoi le firmware rend 0xFFFF.
+	static constexpr offs_t ETH_CMD    = 0x004c;
+	static constexpr offs_t ETH_RESULT = 0x004e;
+	void eth_reset_window();
+	void eth_put_word(offs_t offset, uint16_t value)
+	{
+		m_eth_ram[offset]     = (value >> 8) & 0xff;
+		m_eth_ram[offset + 1] = value & 0xff;
+	}
+	void port6_w(offs_t offset, uint8_t data, uint8_t ddr);
+	uint8_t m_eth_ram[ETH_WINDOW] = { 0 };
+	bool m_eth_reset_state = false;
+
+	// --- afficheur de face avant ----------------------------------------
+	// La M6000 n'en a pas, mais son firmware reprend le code de la M5000
+	// qui en possede un, et continue de le piloter. Son interface
+	// materielle est inconnue, donc ce modele sert a deux choses :
+	//  - lcd_sniff() accumule les caracteres imprimables ecrits dans les
+	//    aires non identifiees et restitue les lignes dans le log, ce qui
+	//    revelera OU l'afficheur est cable ;
+	//  - une fois l'adresse connue, router cette plage vers lcd_w() et
+	//    retirer le renifleur.
+	// La largeur de 40 colonnes est etablie : la routine d'ecretage de
+	// l'application compare a 0x28, et la chaine de remplissage du BIOS en
+	// 0xCD1E contient exactement quarante espaces.
+	static constexpr unsigned LCD_COLUMNS = 40;
+	// Longueur minimale avant de rapporter une ligne. Un test memoire ecrit
+	// des octets isoles qui se trouvent etre imprimables ; un afficheur
+	// recoit des suites. Ce seuil elimine les premiers.
+	static constexpr unsigned LCD_MIN_RUN = 4;
+	void lcd_w(offs_t offset, uint8_t data);
+	void lcd_sniff(area_t area, offs_t offset, uint8_t data);
+	void lcd_putchar(uint8_t data);
+	void lcd_flush();
+	char m_lcd_line[LCD_COLUMNS + 1] = { 0 };
+	unsigned m_lcd_pos = 0;
+	area_t m_lcd_area = area_unknown;
+	offs_t m_lcd_start = 0;
+	offs_t m_lcd_last = 0;
 
 	// Pontage du DMAC pour les transferts disquette, voir le commentarea
 	// detaille au-dessus de la definition.
@@ -255,6 +349,17 @@ void tcs6000_state::machine_start()
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_count));
 	save_item(NAME(m_dma_running));
+	save_item(NAME(m_eth_ram));
+	save_item(NAME(m_eth_reset_state));
+	save_item(NAME(m_lcd_pos));
+}
+
+
+void tcs6000_state::machine_reset()
+{
+	eth_reset_window();
+	m_lcd_pos = 0;
+	m_lcd_line[0] = '\0';
 }
 
 
@@ -270,22 +375,366 @@ char const *const tcs6000_state::AREA_NAMES[8] = {
 };
 
 
-template <area_t Area>
-uint8_t tcs6000_state::area_r(offs_t offset)
+// ---------------------------------------------------------------------
+// Journalisation commune des aires
+// ---------------------------------------------------------------------
+
+void tcs6000_state::log_read(area_t area, offs_t offset)
 {
 #ifdef LOG_AERA_READ
 	if (!machine().side_effects_disabled())
-		logerror("%s: [%s] Read from 0x%06X\n", machine().describe_context(), AREA_NAMES[Area], offset);
+		logerror("%s: [%s] Read from 0x%06X\n", machine().describe_context(), AREA_NAMES[area], offset);
 #endif
+}
 
+void tcs6000_state::log_write(area_t area, offs_t offset, uint8_t data)
+{
+#ifdef LOG_AERA_WRITE
+	logerror("%s: [%s] Write 0x%02X to 0x%06X\n", machine().describe_context(), AREA_NAMES[area], data, offset);
+#endif
+}
+
+
+// ---------------------------------------------------------------------
+// Un handler par aire
+// ---------------------------------------------------------------------
+//
+// Aire 0, moitie haute : le 28F800 ne fait qu'1 Mo alors que l'aire en
+// couvre 2. Rien ne repond ici -- sauf si la puce ne decode pas ses
+// lignes d'adresse hautes et se replique, ce que le log revelerait.
+
+uint8_t tcs6000_state::area_flash_r(offs_t offset)
+{
+	log_read(area_flash, offset);
 	return 0xff;
 }
 
-template <area_t Area>
-void tcs6000_state::area_w(offs_t offset, uint8_t data)
+void tcs6000_state::area_flash_w(offs_t offset, uint8_t data)
 {
-#ifdef LOG_AERA_WRITE
-	logerror("%s: [%s] Write 0x%02X to 0x%06X\n", machine().describe_context(), AREA_NAMES[Area], data, offset);
+	log_write(area_flash, offset, data);
+}
+
+// Aire 1, au-dela des 256 Ko de SRAM reellement peuples. Un debordement
+// ici serait un bug du firmware ou une SRAM plus grande que prevu.
+
+uint8_t tcs6000_state::area_nvram_r(offs_t offset)
+{
+	log_read(area_nvram, offset);
+	return 0xff;
+}
+
+void tcs6000_state::area_nvram_w(offs_t offset, uint8_t data)
+{
+	log_write(area_nvram, offset, data);
+}
+
+// Aires 2 et 3 : carte PCMCIA, memoire et registres. Non modelisee.
+// C'est le "Card error :" qu'on obtenait quand le firmware s'y adressait.
+
+uint8_t tcs6000_state::area_pcmcia_mem_r(offs_t offset)
+{
+	log_read(area_pcmcia_mem, offset);
+	return 0xff;
+}
+
+void tcs6000_state::area_pcmcia_mem_w(offs_t offset, uint8_t data)
+{
+	log_write(area_pcmcia_mem, offset, data);
+	lcd_sniff(area_pcmcia_mem, offset, data);
+}
+
+uint8_t tcs6000_state::area_pcmcia_reg_r(offs_t offset)
+{
+	log_read(area_pcmcia_reg, offset);
+	return 0xff;
+}
+
+void tcs6000_state::area_pcmcia_reg_w(offs_t offset, uint8_t data)
+{
+	log_write(area_pcmcia_reg, offset, data);
+	lcd_sniff(area_pcmcia_reg, offset, data);
+}
+
+// Aire 4 : le FPGA. Registres releves a ce jour, tous encore inconnus :
+//   +0x000030   lu par l'application
+//   +0x000200   ecrit des l'init, avant meme la somme de controle
+//   +0x000300   ecrit avant l'init du controleur de disquette
+//   +0x0000FC a +0x0000FF   quatre octets lus par le BIOS ET l'appli,
+//                           probablement un identifiant de version --
+//                           cf. la chaine "FPGA Version %d.%02d"
+
+uint8_t tcs6000_state::area_fpga_r(offs_t offset)
+{
+	log_read(area_fpga, offset);
+	return 0xff;
+}
+
+void tcs6000_state::area_fpga_w(offs_t offset, uint8_t data)
+{
+	log_write(area_fpga, offset, data);
+	lcd_sniff(area_fpga, offset, data);
+}
+
+// Aire 5, au-dela des huit registres du 82077, qui sont mappes par
+// dessus. Ce handler ne devrait jamais se declencher.
+
+uint8_t tcs6000_state::area_floppy_r(offs_t offset)
+{
+	log_read(area_floppy, offset);
+	return 0xff;
+}
+
+void tcs6000_state::area_floppy_w(offs_t offset, uint8_t data)
+{
+	log_write(area_floppy, offset, data);
+}
+
+// Aire 7 et tout le reste : rien n'est route sur CS7, et un bus flottant
+// vaut 0xFF. Ce fourre-tout attrape aussi tout ce qui echappe aux plages
+// declarees plus bas, ce qui en fait notre instrument de decouverte.
+
+uint8_t tcs6000_state::catchall_r(offs_t offset)
+{
+	log_read(area_unknown, offset);
+	return 0xff;
+}
+
+void tcs6000_state::catchall_w(offs_t offset, uint8_t data)
+{
+	log_write(area_unknown, offset, data);
+	lcd_sniff(area_unknown, offset, data);
+}
+
+
+// ---------------------------------------------------------------------
+// Carte reseau -- poignee de main minimale
+// ---------------------------------------------------------------------
+
+void tcs6000_state::eth_reset_window()
+{
+#ifdef ETH_PROBE_PATTERN
+	// Motif de sonde : le mot big-endian a l'offset pair N vaut N, ce qui
+	// fait que toute valeur rapportee par l'autotest est en realite une
+	// ADRESSE. On ne surcharge rien d'autre que la signature, pour ne pas
+	// polluer la lecture -- c'est l'erreur commise au premier essai, ou une
+	// MAC placee a l'offset 4 masquait la version de boot.
+	for (unsigned i = 0; i + 1 < ETH_WINDOW; i += 2)
+	{
+		m_eth_ram[i]     = (i >> 8) & 0xff;
+		m_eth_ram[i + 1] = i & 0xff;
+	}
+#else
+	std::fill(std::begin(m_eth_ram), std::end(m_eth_ram), 0x00);
+#endif
+
+	// Signature attendue par le BIOS en 0x008C90 : il lit un long mot a
+	// l'adresse pointee par 0x2204CC et le compare a 0xDEADBABE. Confirme
+	// par le log, quatre lectures depuis 0x008CDC aux offsets 0 a 3.
+	m_eth_ram[0] = 0xDE;
+	m_eth_ram[1] = 0xAD;
+	m_eth_ram[2] = 0xBA;
+	m_eth_ram[3] = 0xBE;
+
+#ifndef ETH_PROBE_PATTERN
+	// Contenu du bloc d'identification, entierement cartographie par la
+	// sonde. Les valeurs reproduisent ce qu'annonce une machine reelle :
+	//
+	//   Ethernet Boot Ver. 2.1
+	//   Ethernet Flash Size 4096 Kb Type 0004:225b
+	//   Ethernet Appl.  : Shell
+	//   Date (DD.MM.YY) : 28.02.11
+	//   Version         : 8.10
+
+	// Version du chargeur de la carte, deux octets lus separement par les
+	// routines en 0x009C46 / 0x009C3E et 0x00AA74 / 0x00AA6C.
+	m_eth_ram[0x04] = 2;
+	m_eth_ram[0x05] = 1;
+
+	// Taille de la flash embarquee : un compteur d'octets sur 32 bits, mot
+	// de poids fort en 0x08 et de poids faible en 0x0A, tous deux lus par
+	// 0x00AAB8. Le firmware l'affiche divise par 1024.
+	//   0x0008000A octets = 524298  ->  512 Ko   (mesure avec la sonde)
+	//   0x00000010 octets =     16  ->    0 Ko   (mesure de controle)
+	// Donc 4 Mo pile pour retrouver les 4096 Ko de la machine reelle.
+	eth_put_word(0x08, 0x0040);
+	eth_put_word(0x0a, 0x0000);
+
+	// Type de la flash, deux mots lus par 0x00AAAC et 0x00AAA2. Le firmware
+	// ne s'en sert pas pour calculer la taille -- elle n'avait pas bouge
+	// quand seul le type changeait -- mais il l'affiche tel quel.
+	eth_put_word(0x0c, 0x0004);
+	eth_put_word(0x0e, 0x225b);
+
+	// Nom de l'application, chaine terminee par un zero. Le firmware la lit
+	// depuis 0x00C6EE ; avec un premier octet nul il affichait un nom vide.
+	// C'est le nom que porte l'en-tete du fichier M6V6_0.eth.
+	static constexpr char appl_name[] = "Shell";
+	std::copy(std::begin(appl_name), std::end(appl_name), m_eth_ram + 0x10);
+
+	// Date de l'application, un octet par champ, lus par 0x00AB54, 0x00AB4C
+	// et 0x00AB44 pour le jour, le mois et l'annee.
+	m_eth_ram[0x20] = 28;
+	m_eth_ram[0x21] = 2;
+	m_eth_ram[0x22] = 11;
+
+	// Version de l'application, majeure puis mineure, lues par 0x00AB8A et
+	// 0x00AB82.
+	m_eth_ram[0x23] = 8;
+	m_eth_ram[0x24] = 10;
+#endif
+}
+
+
+// P6 bit 2 porte la ligne de reset de la carte. Le BIOS l'abaisse, attend,
+// puis la relache -- et c'est a ce moment que la vraie carte demarre son
+// pSOS et finit par publier sa signature. On reinitialise donc la fenetre
+// au relachement, pour que la poignee de main fonctionne aussi apres un
+// reset a chaud.
+void tcs6000_state::port6_w(offs_t offset, uint8_t data, uint8_t ddr)
+{
+	if (!BIT(ddr, 2))
+		return;
+
+	const bool reset_released = BIT(data, 2);
+	if (reset_released && !m_eth_reset_state)
+	{
+#ifdef LOG_ETHERNET
+		logerror("%s: [ethernet] reset relache, signature republiee\n", machine().describe_context());
+#endif
+		eth_reset_window();
+	}
+	m_eth_reset_state = reset_released;
+}
+
+uint8_t tcs6000_state::area_ethernet_r(offs_t offset)
+{
+	if (offset >= ETH_WINDOW)
+	{
+		log_read(area_ethernet, offset);
+		return 0xff;
+	}
+
+	const uint8_t data = m_eth_ram[offset];
+#ifdef LOG_ETHERNET
+	if (!machine().side_effects_disabled())
+		logerror("%s: [ethernet] Read 0x%02X from +0x%04X\n",
+				machine().describe_context(), data, offset);
+#endif
+	return data;
+}
+
+void tcs6000_state::area_ethernet_w(offs_t offset, uint8_t data)
+{
+	if (offset >= ETH_WINDOW)
+	{
+		log_write(area_ethernet, offset, data);
+		lcd_sniff(area_ethernet, offset, data);
+		return;
+	}
+
+	// Comportement de memoire partagee : ce qui est ecrit se relit. C'est
+	// ce qui fait passer le test annonce par la chaine
+	// "Ethernet interface write/read test OK".
+	m_eth_ram[offset] = data;
+#ifdef LOG_ETHERNET
+	logerror("%s: [ethernet] Write 0x%02X to +0x%04X\n",
+			machine().describe_context(), data, offset);
+#endif
+
+	// Acquittement de la boite aux lettres. Le H8 ecrit le mot de commande
+	// en deux acces d'un octet ; on ne reagit donc qu'a l'octet de poids
+	// faible, quand le mot est complet.
+	//
+	// Le resultat rendu est nul, faute de savoir ce que chaque code de
+	// commande est cense produire. Le journal des commandes permettra de
+	// les identifier une a une, et d'affiner ce modele au coup par coup.
+	if (offset == ETH_CMD + 1)
+	{
+		const uint16_t cmd = (uint16_t(m_eth_ram[ETH_CMD]) << 8) | m_eth_ram[ETH_CMD + 1];
+		if (BIT(cmd, 15))
+		{
+#ifdef LOG_ETHERNET
+			logerror("%s: [ethernet] commande 0x%04X acquittee\n",
+					machine().describe_context(), cmd & 0x7fff);
+#endif
+			m_eth_ram[ETH_CMD] &= 0x7f;              // la carte efface le bit 15
+			m_eth_ram[ETH_RESULT]     = 0x00;        // resultat, a affiner
+			m_eth_ram[ETH_RESULT + 1] = 0x00;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------
+// Afficheur de face avant
+// ---------------------------------------------------------------------
+
+void tcs6000_state::lcd_flush()
+{
+	if (m_lcd_pos >= LCD_MIN_RUN)
+	{
+		m_lcd_line[m_lcd_pos] = '\0';
+		logerror("[LCD] %s   (%s +0x%06X)\n", m_lcd_line,
+				AREA_NAMES[m_lcd_area], m_lcd_start);
+	}
+	m_lcd_pos = 0;
+}
+
+void tcs6000_state::lcd_putchar(uint8_t data)
+{
+	if (data == '\r' || data == '\n' || data == 0x00)
+	{
+		lcd_flush();
+		return;
+	}
+	if (data < 0x20 || data > 0x7e)
+		return;
+
+	m_lcd_line[m_lcd_pos++] = char(data);
+	if (m_lcd_pos >= LCD_COLUMNS)
+		lcd_flush();
+}
+
+// Point d'entree definitif, a router depuis mem_map une fois l'adresse de
+// l'afficheur connue.
+void tcs6000_state::lcd_w(offs_t offset, uint8_t data)
+{
+	lcd_putchar(data);
+}
+
+// Renifleur temporaire. Il accumule les caracteres imprimables ecrits
+// dans les aires non identifiees et signale l'adresse de la premiere
+// occurrence : c'est ce qui permettra de trouver ou est l'afficheur.
+void tcs6000_state::lcd_sniff(area_t area, offs_t offset, uint8_t data)
+{
+#ifdef LOG_LCD
+	// L'aire 6 est exclue : elle est modelisee en memoire partagee, et le
+	// firmware y execute un test de motifs depuis 0x00A72A -- 0x55, 0x5A,
+	// 0x40, tous imprimables. Ca produisait des centaines de faux positifs.
+	if (area == area_ethernet)
+		return;
+
+	if (data < 0x20 || data > 0x7e)
+	{
+		lcd_flush();
+		return;
+	}
+
+	// Un afficheur recoit ses caracteres soit toujours sur le meme port de
+	// donnees, soit a des adresses consecutives. Un test memoire ecrit a
+	// des adresses dispersees : exiger la continuite les elimine.
+	const bool continu = (m_lcd_pos != 0) && (area == m_lcd_area)
+			&& (offset == m_lcd_last || offset == m_lcd_last + 1);
+	if (m_lcd_pos != 0 && !continu)
+		lcd_flush();
+
+	if (m_lcd_pos == 0)
+	{
+		m_lcd_area = area;
+		m_lcd_start = offset;
+	}
+	m_lcd_last = offset;
+	lcd_putchar(data);
 #endif
 }
 
@@ -454,27 +903,27 @@ void tcs6000_state::fdc_drq_w(int state)
 void tcs6000_state::mem_map(address_map &map)
 {
 	// Catch all map for all undefined calls
-	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::area_r<area_unknown>), FUNC(tcs6000_state::area_w<area_unknown>));
+	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::catchall_r), FUNC(tcs6000_state::catchall_w));
 
 	// area 0 : flash 28F800, 1 Mo. Ecritures journalisees et non ignorees :
 	// dans une fenetre de flash, une ecriture est une commande.
 	map(0x000000, 0x0fffff).rw(FUNC(tcs6000_state::flash_r), FUNC(tcs6000_state::flash_w)); 											// The actual flash
-	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_r<area_flash>), FUNC(tcs6000_state::area_w<area_flash>)); //The area should not be used
+	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_flash_r), FUNC(tcs6000_state::area_flash_w)); //The area should not be used
 
 	// area 1 : SRAM sauvegardee par pile, 256 Ko
 	map(0x200000, 0x23ffff).ram().share("nvram");																																	//The actual NVRAM
-	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_r<area_nvram>), FUNC(tcs6000_state::area_w<area_nvram>));	//The area should not be used
+	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_nvram_r), FUNC(tcs6000_state::area_nvram_w));	//The area should not be used
 
-	map(0x400000, 0x5fffff).rw(FUNC(tcs6000_state::area_r<area_pcmcia_mem>), 	FUNC(tcs6000_state::area_w<area_pcmcia_mem>));
-	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_r<area_pcmcia_reg>), 	FUNC(tcs6000_state::area_w<area_pcmcia_reg>));
-	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_r<area_fpga>), 				FUNC(tcs6000_state::area_w<area_fpga>));
+	map(0x400000, 0x5fffff).rw(FUNC(tcs6000_state::area_pcmcia_mem_r), 	FUNC(tcs6000_state::area_pcmcia_mem_w));
+	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_pcmcia_reg_r), 	FUNC(tcs6000_state::area_pcmcia_reg_w));
+	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_fpga_r), 				FUNC(tcs6000_state::area_fpga_w));
 
 	// area 5 : le fourre-tout d'abord, puis le FDC par-dessus, afin de
 	// continuer a journaliser le reste de l'area.
-	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_r<area_floppy>), FUNC(tcs6000_state::area_w<area_floppy>));		//The area should not be used
+	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_floppy_r), FUNC(tcs6000_state::area_floppy_w));		//The area should not be used
 	map(0xa00000, 0xa00007).m(m_fdc, FUNC(n82077aa_device::map));																											//The actual floppy drive
 
-	map(0xc00000, 0xdfffff).rw(FUNC(tcs6000_state::area_r<area_ethernet>), FUNC(tcs6000_state::area_w<area_ethernet>));
+	map(0xc00000, 0xdfffff).rw(FUNC(tcs6000_state::area_ethernet_r), FUNC(tcs6000_state::area_ethernet_w));
 
 	// Rustines : registres que h83003_device ne declare pas.
 	// Controleur de bus (ABWCR / ASTCR / WCRH / WCRL) :
@@ -566,6 +1015,10 @@ void tcs6000_state::tcs6000(machine_config &config)
 			DEVICE_INPUT_DEFAULTS_NAME(tcs6000_terminal));
 	m_rs232->set_option_device_input_defaults("null_modem",
 			DEVICE_INPUT_DEFAULTS_NAME(tcs6000_terminal));
+
+	// P6 bit 2 : ligne de reset de la carte reseau. On l'observe pour
+	// republier la signature 0xDEADBABE au relachement.
+	m_maincpu->write_port6().set(FUNC(tcs6000_state::port6_w));
 
 	m_maincpu->write_portb().set(FUNC(tcs6000_state::portb_w));
 	m_maincpu->write_portc().set(FUNC(tcs6000_state::portc_w));
