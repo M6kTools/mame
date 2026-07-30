@@ -12,7 +12,7 @@
     ECARTS 3002 / 3003 -- VERIFIES SUR LA CARTE INTERNE DU DEVICE
     =====================================================================
 
-    h83003_device declare, contrairement au 3002 :
+    h83003_device declare, contrareament au 3002 :
       - un PORT C complet (0xFFFFD5 PCDDR, 0xFFFFD7 PCDR) avec un vrai
         h8_port_device : la relecture des bits en sortie fonctionne, ce qui
         etait le bug des sequences bset / bclr du firmware
@@ -46,19 +46,19 @@
     CARTE MEMOIRE
     =====================================================================
 
-    8 aires de 2 Mo, CSn <-> aire n :
+    8 areas de 2 Mo, CSn <-> area n :
 
-      aire 0  CS0  0x000000  BOOT_CS  -> 28F800 (1 Mo) via DIP 1
-      aire 1  CS1  0x200000  SRAM_CS  -> SRAM 256 Ko via MAX693 (NVRAM)
-      aire 2  CS2  0x400000  PCM-MEM  -> PCMCIA via DIP 2
-      aire 3  CS3  0x600000  PCM-REG  -> PCMCIA_REG_CS
-      aire 4  CS4  0x800000  BUS_CS   -> FPGA
-      aire 5  CS5  0xA00000  FD_CS    -> controleur de disquette
-      aire 6  CS6  0xC00000  OPT_CS   -> connecteur carte reseau
-      aire 7  CS7  0xE00000  non route
+      area 0  CS0  0x000000  BOOT_CS  -> 28F800 (1 Mo) via DIP 1
+      area 1  CS1  0x200000  SRAM_CS  -> SRAM 256 Ko via MAX693 (NVRAM)
+      area 2  CS2  0x400000  PCM-MEM  -> PCMCIA via DIP 2
+      area 3  CS3  0x600000  PCM-REG  -> PCMCIA_REG_CS
+      area 4  CS4  0x800000  BUS_CS   -> FPGA
+      area 5  CS5  0xA00000  FD_CS    -> controleur de disquette
+      area 6  CS6  0xC00000  OPT_CS   -> connecteur carte reseau
+      area 7  CS7  0xE00000  non route
 
-    Confirme par le firmware : ABWCR = 0xFC (aires 0 et 1 en 16 bits),
-    ASTCR = 0xFD (seule l'aire 1 en 2 etats), SP initial 0x240000.
+    Confirme par le firmware : ABWCR = 0xFC (areas 0 et 1 en 16 bits),
+    ASTCR = 0xFD (seule l'area 1 en 2 etats), SP initial 0x240000.
 
     Contenu de la flash :
       0x000000-0x01FFFF  BIOS "H8 Main", 128 Ko
@@ -135,11 +135,25 @@
 
 ***************************************************************************/
 
+
+//#define LOG_FLASH_READ
+#define LOG_FLASH_WRITE
+
+#define LOG_AERA_READ
+#define LOG_AERA_WRITE
+
+#define LOG_BCS_WRITE
+
+#define LOG_FLOPPY
+
+
 #include "emu.h"
 
+#include "bus/rs232/rs232.h"
 #include "cpu/h8/h83003.h"
 #include "cpu/h8/h8_dma.h"
 #include "imagedev/floppy.h"
+#include "machine/eepromser.h"
 #include "machine/intelfsh.h"
 #include "machine/nvram.h"
 #include "machine/upd765.h"
@@ -152,6 +166,8 @@ public:
 	tcs6000_state(const machine_config &mconfig, device_type type, const char *tag)
 		: driver_device(mconfig, type, tag)
 		, m_maincpu(*this, "maincpu")
+		, m_rs232(*this, "rs232")
+		, m_eeprom(*this, "eeprom")
 		, m_flash(*this, "flash")
 		, m_nvram(*this, "nvram")
 		, m_fdc(*this, "fdc")
@@ -165,6 +181,8 @@ protected:
 
 private:
 	required_device<h83003_device> m_maincpu;
+	required_device<rs232_port_device> m_rs232;
+	required_device<eeprom_serial_93cxx_device> m_eeprom;
 	required_device<amd_29f800b_16bit_device> m_flash;
 	required_device<nvram_device> m_nvram;
 	required_device<n82077aa_device> m_fdc;
@@ -175,15 +193,23 @@ private:
 	template <int Area> uint8_t area_r(offs_t offset);
 	template <int Area> void area_w(offs_t offset, uint8_t data);
 
-	// Pontage du DMAC pour les transferts disquette, voir le commentaire
+	// Pontage du DMAC pour les transferts disquette, voir le commentarea
 	// detaille au-dessus de la definition.
+	// EEPROM 93C46 en Microwire, cablee sur les ports paralleles :
+	//   CS  -> PC0     CLK -> PC1     DI -> PB1     DO -> PC5
+	// Confirme par PCDDR = 0xDF, qui ne met que le bit 5 en entree.
+	void portb_w(offs_t offset, uint8_t data, uint8_t ddr);
+	void portc_w(offs_t offset, uint8_t data, uint8_t ddr);
+	uint8_t portc_r();
+
 	uint16_t flash_r(offs_t offset);
 	void flash_w(offs_t offset, uint16_t data);
 
 	void fdc_drq_w(int state);
 	TIMER_CALLBACK_MEMBER(tc_pulse);
 	emu_timer *m_tc_timer = nullptr;
-	uint32_t m_dma_dest = 0;
+	uint32_t m_dma_addr = 0;
+	bool m_dma_write = false;
 	uint32_t m_dma_count = 0;
 	bool m_dma_running = false;
 	bool m_dma_reenter = false;
@@ -202,14 +228,14 @@ private:
 };
 
 char const *const tcs6000_state::AREA_NAMES[8] = {
-	"aire0/CS0 BOOT_CS (flash)",
-	"aire1/CS1 SRAM_CS (nvram)",
-	"aire2/CS2 PCM-MEM (pcmcia)",
-	"aire3/CS3 PCM-REG (pcmcia)",
-	"aire4/CS4 BUS_CS (fpga)",
-	"aire5/CS5 FD_CS (floppy)",
-	"aire6/CS6 OPT_CS (carte reseau)",
-	"aire7/CS7 non route"
+	"area0/CS0 BOOT_CS (flash)",
+	"area1/CS1 SRAM_CS (nvram)",
+	"area2/CS2 PCM-MEM (pcmcia)",
+	"area3/CS3 PCM-REG (pcmcia)",
+	"area4/CS4 BUS_CS (fpga)",
+	"area5/CS5 FD_CS (floppy)",
+	"area6/CS6 OPT_CS (ethernet)",
+	"area7/CS7 non route"
 };
 
 
@@ -223,7 +249,8 @@ void tcs6000_state::machine_start()
 	m_tc_timer = timer_alloc(FUNC(tcs6000_state::tc_pulse), this);
 
 	save_item(NAME(m_bsc));
-	save_item(NAME(m_dma_dest));
+	save_item(NAME(m_dma_addr));
+	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_count));
 	save_item(NAME(m_dma_running));
 }
@@ -232,22 +259,28 @@ void tcs6000_state::machine_start()
 template <int Area>
 uint8_t tcs6000_state::area_r(offs_t offset)
 {
+#ifdef LOG_AERA_READ
 	if (!machine().side_effects_disabled())
-		logerror("%s: LECTURE  %s +0x%06X\n", machine().describe_context(), AREA_NAMES[Area], offset);
+		logerror("%s: [%s] Read from 0x%06X\n", machine().describe_context(), AREA_NAMES[Area], offset);
+#endif
 	return 0xff;
 }
 
 template <int Area>
 void tcs6000_state::area_w(offs_t offset, uint8_t data)
 {
-	logerror("%s: ECRITURE %s +0x%06X = 0x%02X\n", machine().describe_context(), AREA_NAMES[Area], offset, data);
+#ifdef LOG_AERA_WRITE
+	logerror("%s: [%s] Write 0x%02X to 0x%06X\n", machine().describe_context(), AREA_NAMES[Area], data, offset);
+#endif
 }
 
 void tcs6000_state::bsc_w(offs_t offset, uint8_t data)
 {
 	static char const *const names[4] = { "ABWCR", "ASTCR", "WCRH", "WCRL" };
 	m_bsc[offset] = data;
-	logerror("%s: %s = 0x%02X\n", machine().describe_context(), names[offset], data);
+#ifdef LOG_BCS_WRITE
+	logerror("%s: [BCS write] %s = 0x%02X\n", machine().describe_context(), names[offset], data);
+#endif
 }
 
 
@@ -282,19 +315,54 @@ void tcs6000_state::bsc_w(offs_t offset, uint8_t data)
 // (AM29F800B), en 1 Mo et 16 bits comme le 28F800 de la carte.
 uint16_t tcs6000_state::flash_r(offs_t offset)
 {
-	const uint16_t data = m_flash->read(offset);
-	// L'autoselect AMD renvoie l'identifiant constructeur en offset mot 0 et
-	// l'identifiant composant en offset 1. On ne journalise que ces deux-la :
-	// tout le reste de la plage sert aux lectures d'instructions du CPU.
-	if (offset <= 1 && !machine().side_effects_disabled())
-		logerror("%s: FLASH R +0x%06X = 0x%04X\n", machine().describe_context(), offset << 1, data);
-	return data;
+	uint16_t value;
+	value = m_flash->read(offset);
+#ifdef LOG_FLASH_READ
+	logerror("%s [Flash 29F800] read at 0x%04X => 0x%02X\n", machine().describe_context(), offset << 1, value);
+#endif
+	// Pas de journalisation en lecture : l'identification de la puce est
+	// validee (0x0001 pour AMD, 0x2258 pour l'AM29F800B) et les offsets bas
+	// sont aussi ceux du vecteur de reset, donc le log se noyait. Reactiver
+	// ponctuellement si besoin de revoir un autoselect.
+	return value;
 }
 
 void tcs6000_state::flash_w(offs_t offset, uint16_t data)
 {
-	logerror("%s: FLASH +0x%06X = 0x%04X\n", machine().describe_context(), offset << 1, data);
+#ifdef LOG_FLASH_WRITE
+	logerror("%s [Flash 29F800] write 0x%02X at 0x%04X (%s)\n", machine().describe_context(), data, offset << 1);
+#endif
 	m_flash->write(offset, data);
+}
+
+
+// --- EEPROM 93C46 ---------------------------------------------------
+// Le device de MAME implemente le protocole Microwire complet ; il suffit
+// de router les bits. Le firmware pilote ces lignes en lecture-
+// modification-ecriture, d'ou les lectures de port qu'on voyait passer.
+
+// h8_port_device passe (0, donnee, ddr) au callback d'ecriture, ce qui
+// permet de n'agir que sur les bits reellement configures en sortie.
+
+void tcs6000_state::portb_w(offs_t offset, uint8_t data, uint8_t ddr)
+{
+	if (BIT(ddr, 1))
+		m_eeprom->di_write(BIT(data, 1));
+}
+
+void tcs6000_state::portc_w(offs_t offset, uint8_t data, uint8_t ddr)
+{
+	if (BIT(ddr, 0))
+		m_eeprom->cs_write(BIT(data, 0));
+	if (BIT(ddr, 1))
+		m_eeprom->clk_write(BIT(data, 1));
+}
+
+uint8_t tcs6000_state::portc_r()
+{
+	// Seul PC5 est configure en entree (PCDDR = 0xDF) ; le device de port
+	// combine lui-meme ce retour avec son registre de donnees selon le DDR.
+	return m_eeprom->do_read() << 5;
 }
 
 
@@ -316,23 +384,37 @@ void tcs6000_state::fdc_drq_w(int state)
 	if (!m_dma_running)
 	{
 		// Premiere demande du transfert : on preleve les parametres du
-		// canal 0. MARB tient la destination sur 0xFFFF28 (poids fort) et
-		// 0xFFFF2A (poids faible), ETCRA le compteur sur 0xFFFF24.
-		m_dma_dest  = ((space.read_word(0xffff28) & 0xff) << 16) | space.read_word(0xffff2a);
+		// canal 0. MARA est sur 0xFFFF20 / 0xFFFF22, MARB sur 0xFFFF28 /
+		// 0xFFFF2A, et ETCRA porte le compteur en 0xFFFF24.
+		//
+		// Le sens du transfert se deduit de celle des deux adresses qui
+		// designe le FIFO du controleur : en lecture le firmware met
+		// MARA = 0xA00005 et la SRAM en MARB, en ecriture c'est l'inverse.
+		// Plus robuste que de decoder les bits de DTCRA / DTCRB.
+		const uint32_t mara = ((space.read_word(0xffff20) & 0xff) << 16) | space.read_word(0xffff22);
+		const uint32_t marb = ((space.read_word(0xffff28) & 0xff) << 16) | space.read_word(0xffff2a);
 		m_dma_count = space.read_word(0xffff24);
 		if (m_dma_count == 0)
 			m_dma_count = 0x10000;
+
+		m_dma_write = (marb == 0xa00005);
+		m_dma_addr  = m_dma_write ? mara : marb;
 		m_dma_running = true;
-		logerror("pontage DMA : %u octets du FDC vers 0x%06X\n", m_dma_count, m_dma_dest);
+#ifdef LOG_FLOPPY
+		logerror("%s [Floppy] DMA bridge : %s %u bytes %s 0x%06X\n", machine().describe_context(), m_dma_write ? "writing" : "reading", m_dma_count, m_dma_write ? "to":"from", m_dma_addr);
+#endif		
 	}
 
-	space.write_byte(m_dma_dest++, m_fdc->dma_r());
+	if (m_dma_write)
+		m_fdc->dma_w(space.read_byte(m_dma_addr++));
+	else
+		space.write_byte(m_dma_addr++, m_fdc->dma_r());
 
 	if (--m_dma_count == 0)
 	{
 		// Fin de transfert. Sur la vraie carte le DMAC leve TEND0, cable
 		// vers l'entree TC du controleur ; on reproduit l'impulsion.
-		// Impulsion TC differee : voir le commentaire dans machine_start().
+		// Impulsion TC differee : voir le commentarea dans machine_start().
 		// tc_done est par ailleurs un verrou collant que seul start_command
 		// remet a zero, donc la duree de l'impulsion importe peu ; c'est le
 		// contexte d'appel qui compte.
@@ -345,7 +427,9 @@ void tcs6000_state::fdc_drq_w(int state)
 		space.write_word(0xffff24, 0);
 
 		m_dma_running = false;
-		logerror("pontage DMA : transfert termine\n");
+#ifdef LOG_FLOPPY
+		logerror("%s [Floppy] DMA : transfer finished\n", machine().describe_context());
+#endif
 	}
 
 	m_dma_reenter = false;
@@ -358,12 +442,12 @@ void tcs6000_state::mem_map(address_map &map)
 	// donc ce fourre-tout n'attrape que ce qui n'est pas declare plus bas.
 	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::area_r<7>), FUNC(tcs6000_state::area_w<7>));
 
-	// aire 0 : flash 28F800, 1 Mo. Ecritures journalisees et non ignorees :
+	// area 0 : flash 28F800, 1 Mo. Ecritures journalisees et non ignorees :
 	// dans une fenetre de flash, une ecriture est une commande.
 	map(0x000000, 0x0fffff).rw(FUNC(tcs6000_state::flash_r), FUNC(tcs6000_state::flash_w));
 	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_r<0>), FUNC(tcs6000_state::area_w<0>));
 
-	// aire 1 : SRAM sauvegardee par pile, 256 Ko
+	// area 1 : SRAM sauvegardee par pile, 256 Ko
 	map(0x200000, 0x23ffff).ram().share("nvram");
 	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_r<1>), FUNC(tcs6000_state::area_w<1>));
 
@@ -371,8 +455,8 @@ void tcs6000_state::mem_map(address_map &map)
 	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_r<3>), FUNC(tcs6000_state::area_w<3>));
 	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_r<4>), FUNC(tcs6000_state::area_w<4>));
 
-	// aire 5 : le fourre-tout d'abord, puis le FDC par-dessus, afin de
-	// continuer a journaliser le reste de l'aire.
+	// area 5 : le fourre-tout d'abord, puis le FDC par-dessus, afin de
+	// continuer a journaliser le reste de l'area.
 	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_r<5>), FUNC(tcs6000_state::area_w<5>));
 	map(0xa00000, 0xa00007).m(m_fdc, FUNC(n82077aa_device::map));
 
@@ -384,6 +468,17 @@ void tcs6000_state::mem_map(address_map &map)
 	// MDCR force au mode 4 (broches MD cablees par les DIP 5 et 6) :
 	map(0xfffff1, 0xfffff1).r(FUNC(tcs6000_state::mdcr_r));
 }
+
+
+// Reglages par defaut du peripherique serie attache. A corriger des que le
+// debit reel est connu ; un ecart donnerait du charabia dans les deux sens.
+static DEVICE_INPUT_DEFAULTS_START( tcs6000_terminal )
+	DEVICE_INPUT_DEFAULTS( "RS232_RXBAUD",   0xff, RS232_BAUD_9600 )
+	DEVICE_INPUT_DEFAULTS( "RS232_TXBAUD",   0xff, RS232_BAUD_9600 )
+	DEVICE_INPUT_DEFAULTS( "RS232_DATABITS", 0xff, RS232_DATABITS_8 )
+	DEVICE_INPUT_DEFAULTS( "RS232_PARITY",   0xff, RS232_PARITY_NONE )
+	DEVICE_INPUT_DEFAULTS( "RS232_STOPBITS", 0xff, RS232_STOPBITS_1 )
+DEVICE_INPUT_DEFAULTS_END
 
 
 static void tcs6000_floppies(device_slot_interface &device)
@@ -421,19 +516,45 @@ INPUT_PORTS_END
 
 void tcs6000_state::tcs6000(machine_config &config)
 {
-	H83003(config, m_maincpu, 16_MHz_XTAL);
+	//H83003(config, m_maincpu, 16_MHz_XTAL);
+	H83003(config, m_maincpu, 14'131'200);   // au lieu de 16_MHz_XTAL for 9600 bps
 	m_maincpu->set_addrmap(AS_PROGRAM, &tcs6000_state::mem_map);
 
 	// SRAM sauvegardee par pile via le MAX693. Vierge au premier
 	// demarrage : le firmware doit installer ses valeurs par defaut.
 	NVRAM(config, m_nvram, nvram_device::DEFAULT_ALL_0);
-	//NVRAM(config, m_nvram, nvram_device::DEFAULT_RANDOM);
 
 	// Contenu initial repris de la ROM_REGION portant le meme tag que le
 	// device. Attention : intelfsh implemente device_nvram_interface, donc
 	// le contenu programme PERSISTE dans nvram/tcs6000/. Effacer ce dossier
 	// pour repartir d'une flash d'usine.
 	AMD_29F800B_16BIT(config, m_flash);
+
+	// EEPROM 93C46, 1 Kbit. L'organisation 64 x 16 est la plus courante ;
+	// si le compte d'impulsions d'horloge du firmware ne colle pas,
+	// essayer EEPROM_93C46_8BIT (128 x 8).
+	EEPROM_93C46_16BIT(config, m_eeprom);
+
+	// SCI0 vers le port serie DIN 7 / JP3.
+	// Le firmware emet en scrutation (TIE reste a zero dans SCR0) mais
+	// arme le vecteur 53, donc la RECEPTION est sous interruption : il y a
+	// une interface de commande a explorer de ce cote.
+	//
+	RS232_PORT(config, m_rs232, default_rs232_devices, nullptr);
+	m_maincpu->write_sci_tx<0>().set(m_rs232, FUNC(rs232_port_device::write_txd));
+	m_rs232->rxd_handler().set(m_maincpu, FUNC(h83003_device::sci_rx_w<0>));
+
+	// Debit a ajuster une fois SMR0 et BRR0 releves. Formule du H8 en
+	// asynchrone : phi / (64 * 2^(2n-1) * (N+1)), avec phi = 16 MHz, n les
+	// deux bits bas de SMR0 et N le contenu de BRR0.
+	m_rs232->set_option_device_input_defaults("terminal",
+			DEVICE_INPUT_DEFAULTS_NAME(tcs6000_terminal));
+	m_rs232->set_option_device_input_defaults("null_modem",
+			DEVICE_INPUT_DEFAULTS_NAME(tcs6000_terminal));
+
+	m_maincpu->write_portb().set(FUNC(tcs6000_state::portb_w));
+	m_maincpu->write_portc().set(FUNC(tcs6000_state::portc_w));
+	m_maincpu->read_portc().set(FUNC(tcs6000_state::portc_r));
 
 	// =================================================================
 	// FDC 82077 -- disposition PC confirmee par le firmware
@@ -459,7 +580,7 @@ void tcs6000_state::tcs6000(machine_config &config)
 	// transfert au controleur.
 	// tc_w prend un bool, alors qu'un devcb_write_line exige une signature
 	// void(int) : on ne peut donc pas le passer directement en delegue, il
-	// faut une lambda pour faire la conversion.
+	// faut une lambda pour farea la conversion.
 	// Note : avec le pontage actif, le DMAC ne decompte jamais et ne leve
 	// donc jamais TEND0 ; c'est fdc_drq_w() qui pulse tc_w. On conserve le
 	// cablage pour le jour ou le pontage deviendra inutile.
@@ -482,10 +603,7 @@ ROM_START( tcs6000 )
 	// 28F800 = 8 Mbit = 1 Mo. Le tag doit correspondre a celui du device
 	// flash pour qu'intelfsh y prenne son contenu initial.
 	ROM_REGION16_BE( 0x100000, "flash", ROMREGION_ERASEFF )
-	//ROM_LOAD( "m6bv20_bios.bin", 0x000000, 0x020000, CRC(b2f23ac6) SHA1(e79024f9fa8f6d5bca21184cb27d5252c026fe65) )
-	//ROM_LOAD( "m6bv20_bios_verbose.bin", 0x000000, 0x020000, CRC(d9e80693) SHA1(0e0ed12029c0d438b5b95b589782e52a9d61e423) )	
-	//ROM_LOAD( "m6bv20_bios_disk.bin", 0x000000, 0x020000, CRC(94e7ab0f) SHA1(cd5e032aece2a7a25d6b97e63bff8dca9175fc00) )	
-	ROM_LOAD( "m6bv20_bios_disk_verbose.bin", 0x000000, 0x020000, CRC(cdcbf5d8) SHA1(b58b04646ae386e868d5c8bade85e46f3b00adf2) )	
+	ROM_LOAD( "m6bv20_bios.bin", 0x000000, 0x020000, CRC(b2f23ac6) SHA1(e79024f9fa8f6d5bca21184cb27d5252c026fe65) )
 	ROM_LOAD( "s6kappl.m6k",     0x020000, 0x0b5a00, CRC(6af5907b) SHA1(35d5c71c408405fb00f99df6b8af84940a2882a3) )
 ROM_END
 
