@@ -794,7 +794,7 @@ uint16_t tcs6000_state::flash_r(offs_t offset)
 void tcs6000_state::flash_w(offs_t offset, uint16_t data)
 {
 #ifdef LOG_FLASH_WRITE
-	logerror("%s [Flash 29F800] write 0x%02X at 0x%04X (%s)\n", machine().describe_context(), data, offset << 1);
+	logerror("%s [Flash 29F800] write 0x%02X at 0x%04X\n", machine().describe_context(), data, offset << 1);
 #endif
 	m_flash->write(offset, data);
 }
@@ -1031,6 +1031,7 @@ void tcs6000_state::tcs6000(machine_config &config)
 	// autorisees), +4 MSR, +5 FIFO. Le firmware emet la commande 0x10
 	// (VERSION) et attend 0x90, ce qui exclut un uPD765 d'origine.
 	N82077AA(config, m_fdc, 24_MHz_XTAL);
+	m_fdc->set_ready_line_connected(false);
 
 	// IRQ0 : le firmware fait bclr #0 sur IER (0xFFFFF5) avant d'attaquer
 	// le FDC.
