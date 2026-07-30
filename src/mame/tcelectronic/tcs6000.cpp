@@ -160,6 +160,20 @@
 
 namespace {
 
+
+
+typedef enum {
+	area_flash = 0,
+	area_nvram = 1,
+	area_pcmcia_mem = 2,
+	area_pcmcia_reg = 3,
+	area_fpga = 4,
+	area_floppy = 5,
+	area_ethernet = 6,
+	area_unknown = 7,
+} area_t;
+
+
 class tcs6000_state : public driver_device
 {
 public:
@@ -190,8 +204,8 @@ private:
 
 	void mem_map(address_map &map) ATTR_COLD;
 
-	template <int Area> uint8_t area_r(offs_t offset);
-	template <int Area> void area_w(offs_t offset, uint8_t data);
+	template <area_t Area> uint8_t area_r(offs_t offset);
+	template <area_t Area> void area_w(offs_t offset, uint8_t data);
 
 	// Pontage du DMAC pour les transferts disquette, voir le commentarea
 	// detaille au-dessus de la definition.
@@ -220,24 +234,12 @@ private:
 	void bsc_w(offs_t offset, uint8_t data);
 
 	// MDCR, non declare par h83003_device.
-	uint8_t mdcr_r() { return 0x04; }
+	uint8_t mdcr_read_dip_switches() { return 0x04; } //Hardcoded ON ON OFF OFF OFF OFF ON ON
 
 	static char const *const AREA_NAMES[8];
 
 	uint8_t m_bsc[4] = { 0xff, 0xff, 0xff, 0xff };
 };
-
-char const *const tcs6000_state::AREA_NAMES[8] = {
-	"area0/CS0 BOOT_CS (flash)",
-	"area1/CS1 SRAM_CS (nvram)",
-	"area2/CS2 PCM-MEM (pcmcia)",
-	"area3/CS3 PCM-REG (pcmcia)",
-	"area4/CS4 BUS_CS (fpga)",
-	"area5/CS5 FD_CS (floppy)",
-	"area6/CS6 OPT_CS (ethernet)",
-	"area7/CS7 non route"
-};
-
 
 void tcs6000_state::machine_start()
 {
@@ -256,17 +258,30 @@ void tcs6000_state::machine_start()
 }
 
 
-template <int Area>
+char const *const tcs6000_state::AREA_NAMES[8] = {
+	"area0/CS0 BOOT_CS (flash)",
+	"area1/CS1 SRAM_CS (nvram)",
+	"area2/CS2 PCM-MEM (pcmcia)",
+	"area3/CS3 PCM-REG (pcmcia)",
+	"area4/CS4 BUS_CS (fpga)",
+	"area5/CS5 FD_CS (floppy)",
+	"area6/CS6 OPT_CS (ethernet)",
+	"area7/CS7 non route"
+};
+
+
+template <area_t Area>
 uint8_t tcs6000_state::area_r(offs_t offset)
 {
 #ifdef LOG_AERA_READ
 	if (!machine().side_effects_disabled())
 		logerror("%s: [%s] Read from 0x%06X\n", machine().describe_context(), AREA_NAMES[Area], offset);
 #endif
+
 	return 0xff;
 }
 
-template <int Area>
+template <area_t Area>
 void tcs6000_state::area_w(offs_t offset, uint8_t data)
 {
 #ifdef LOG_AERA_WRITE
@@ -438,35 +453,35 @@ void tcs6000_state::fdc_drq_w(int state)
 
 void tcs6000_state::mem_map(address_map &map)
 {
-	// Doit rester la PREMIERE entree : les entrees suivantes ont priorite,
-	// donc ce fourre-tout n'attrape que ce qui n'est pas declare plus bas.
-	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::area_r<7>), FUNC(tcs6000_state::area_w<7>));
+	// Catch all map for all undefined calls
+	map(0x000000, 0xffffff).rw(FUNC(tcs6000_state::area_r<area_unknown>), FUNC(tcs6000_state::area_w<area_unknown>));
 
 	// area 0 : flash 28F800, 1 Mo. Ecritures journalisees et non ignorees :
 	// dans une fenetre de flash, une ecriture est une commande.
-	map(0x000000, 0x0fffff).rw(FUNC(tcs6000_state::flash_r), FUNC(tcs6000_state::flash_w));
-	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_r<0>), FUNC(tcs6000_state::area_w<0>));
+	map(0x000000, 0x0fffff).rw(FUNC(tcs6000_state::flash_r), FUNC(tcs6000_state::flash_w)); 											// The actual flash
+	map(0x100000, 0x1fffff).rw(FUNC(tcs6000_state::area_r<area_flash>), FUNC(tcs6000_state::area_w<area_flash>)); //The area should not be used
 
 	// area 1 : SRAM sauvegardee par pile, 256 Ko
-	map(0x200000, 0x23ffff).ram().share("nvram");
-	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_r<1>), FUNC(tcs6000_state::area_w<1>));
+	map(0x200000, 0x23ffff).ram().share("nvram");																																	//The actual NVRAM
+	map(0x240000, 0x3fffff).rw(FUNC(tcs6000_state::area_r<area_nvram>), FUNC(tcs6000_state::area_w<area_nvram>));	//The area should not be used
 
-	map(0x400000, 0x5fffff).rw(FUNC(tcs6000_state::area_r<2>), FUNC(tcs6000_state::area_w<2>));
-	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_r<3>), FUNC(tcs6000_state::area_w<3>));
-	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_r<4>), FUNC(tcs6000_state::area_w<4>));
+	map(0x400000, 0x5fffff).rw(FUNC(tcs6000_state::area_r<area_pcmcia_mem>), 	FUNC(tcs6000_state::area_w<area_pcmcia_mem>));
+	map(0x600000, 0x7fffff).rw(FUNC(tcs6000_state::area_r<area_pcmcia_reg>), 	FUNC(tcs6000_state::area_w<area_pcmcia_reg>));
+	map(0x800000, 0x9fffff).rw(FUNC(tcs6000_state::area_r<area_fpga>), 				FUNC(tcs6000_state::area_w<area_fpga>));
 
 	// area 5 : le fourre-tout d'abord, puis le FDC par-dessus, afin de
 	// continuer a journaliser le reste de l'area.
-	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_r<5>), FUNC(tcs6000_state::area_w<5>));
-	map(0xa00000, 0xa00007).m(m_fdc, FUNC(n82077aa_device::map));
+	map(0xa00000, 0xbfffff).rw(FUNC(tcs6000_state::area_r<area_floppy>), FUNC(tcs6000_state::area_w<area_floppy>));		//The area should not be used
+	map(0xa00000, 0xa00007).m(m_fdc, FUNC(n82077aa_device::map));																											//The actual floppy drive
 
-	map(0xc00000, 0xdfffff).rw(FUNC(tcs6000_state::area_r<6>), FUNC(tcs6000_state::area_w<6>));
+	map(0xc00000, 0xdfffff).rw(FUNC(tcs6000_state::area_r<area_ethernet>), FUNC(tcs6000_state::area_w<area_ethernet>));
 
 	// Rustines : registres que h83003_device ne declare pas.
 	// Controleur de bus (ABWCR / ASTCR / WCRH / WCRL) :
 	map(0xffffec, 0xffffef).rw(FUNC(tcs6000_state::bsc_r), FUNC(tcs6000_state::bsc_w));
+
 	// MDCR force au mode 4 (broches MD cablees par les DIP 5 et 6) :
-	map(0xfffff1, 0xfffff1).r(FUNC(tcs6000_state::mdcr_r));
+	map(0xfffff1, 0xfffff1).r(FUNC(tcs6000_state::mdcr_read_dip_switches));
 }
 
 
@@ -491,7 +506,7 @@ static INPUT_PORTS_START( tcs6000 )
 	// DIP interne SW1. Position relevee sur la machine : ON ON OFF OFF OFF
 	// OFF ON ON, soit ROM boot. Pas encore cables : documentation
 	// executable. Les positions 5 et 6 cablent MD0/MD1/MD2 et sont donc
-	// refletees par mdcr_r(), pas par un port.
+	// refletees par mdcr_read_dip_switches(), pas par un port.
 	PORT_START("DSW")
 	PORT_DIPNAME( 0x01, 0x01, "1: BOOT_CS -> FLASH_CS (ROM boot)" )         PORT_DIPLOCATION("SW1:1")
 	PORT_DIPSETTING(    0x00, DEF_STR( Off ) )
