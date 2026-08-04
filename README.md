@@ -1,5 +1,48 @@
 # MAME
 
+
+## About this fork
+
+This fork is an attempt to partially emulate the TC Electronic M6000, made during the development of **tc6ktools**.
+
+This Mame driver has been largely written using Claude, so I don't claim any credit for it.
+
+Building:
+
+    make SUBTARGET=tc SOURCES=src/mame/tcelectronic/tcs6000.cpp REGENIE=1 -j$(sysctl -n hw.ncpu)
+
+Running:
+
+    cp nvram/tcs6000_install_ok/* nvram/tcs6000/
+    ./tc tcs6000 -rs232 pty -debug -log -skip_gameinfo  -debugscript boot.dbg
+    # In another terminal
+    screen /dev/ttys001 #or other terminal device, see Mame menu
+
+The firmware is found in: ./roms/tcs6000.zip
+Since the files m6bv20_bios.bin and s6kappl.m6k were freely distributed by TC, I don't think that's an issue to have them here.
+
+Before running the emulator you need to setup a fresh copy of **eeprom**, **flash** and **nvram**, at least for a first try. If you don't you will have to load floppy disk images with the appropriate CTL files and firmware to install a fresh firmware.
+
+After a successfull boot, you should see on your terminal:
+
+    H8 SW Version Appl.v.4.00
+    Start service test all (Y) ?
+    Timeout waiting
+
+
+    System Error Code: A702EB00C002007B
+
+If you press "Y", you may enter the self tests.
+
+
+If you want to boot with a floppy inserted (I let you craft your own floppies in FAT12):
+
+    ./tc tcs6000 -debug -log -skip_gameinfo  -flop1 blank144.img -flop2 s6kboot144.img -debugscript boot.dbg
+
+And, that's all!
+
+Since we don't emulate the FPGA, the ethernet card and the DSPs, we can't easily fo further.
+
 ## What is MAME?
 
 MAME is a multi-purpose emulation framework.
